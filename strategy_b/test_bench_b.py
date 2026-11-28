@@ -22,4 +22,4 @@ def test_bench_market_shape_and_spa_size_tool(tmp_path):
                   "2016-01-04", "--end", "2016-01-29", "--nulls", "0", "--gate-reps", "30", "--variants", str(v),
                   "--out", str(tmp_path / "runs"), "--trial-log", str(tmp_path / "t.csv")])
     r = BB.spa_size_on_run(out, sims=20, reps=50)
-    assert r["K"] == 2 and r["n_days"] == 19 and 0 <= r["rej5"] <= r["rej10"] <= 1
+    assert r["K"] == 2 and r["n_days"] == 19 and 0 <= r["rej5"] <= r["rej10"] <= 1 and r["t_df"] > 4

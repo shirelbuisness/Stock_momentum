@@ -115,31 +115,54 @@ def make(out: str, start: str, end: str, n_tickers: int = 3000, n_full: int = 13
     return dict(days=len(days), minute_rows=rows_written, tickers=n_tickers, full_per_day=n_full)
 
 
-def spa_size_on_run(run: str, sims: int = 1000, reps: int = 300, block: float = 10.0, seed: int = 0) -> dict:
-    """SPA size on the ENGINE's own version-minus-base daily net-R series: demean every column (H0 holds exactly)
-    and keep tails, cross-correlation and autocorrelation by resampling ROWS in stationary blocks."""
-    import b_mvb as B
-    import gate_stats as G
+def engine_differences(run: str) -> tuple[np.ndarray, list[str]]:
+    """Daily net-R differences (version - base) from a b_mvb run, all DEV days; degenerate columns dropped
+    (versions identical to base or with no trades)."""
     import json
+    import b_mvb as B
     cfg = json.load(open(os.path.join(run, "config.json")))
     ids = [v["id"] for v in cfg["variants"]]
-    tr = pd.read_csv(os.path.join(run, "trades.csv"), dtype={"ticker": str})
-    mfiles = B.minute_files(cfg["args"]["minutes"])
-    all_days = sorted(d for d in mfiles if cfg["args"]["start"] <= d <= cfg["args"]["end"])
+    tr = pd.read_csv(os.path.join(run, "trades.csv"), dtype={"ticker": str}, low_memory=False)
+    all_days = sorted(d for d in B.minute_files(cfg["args"]["minutes"]) if cfg["args"]["start"] <= d <= cfg["args"]["end"])
     dR = {v: B.daily_R(tr[tr["variant"] == v], all_days).to_numpy() for v in ids}
-    D = np.column_stack([dR[v] - dR[ids[0]] for v in ids[1:]])
-    D0 = D - D.mean(axis=0)
-    n = len(D0)
-    rng = np.random.default_rng(seed)
-    real = G.spa_test(D, reps=1000, mean_block=block, seed=seed)
-    ps = []
-    for s in range(sims):
-        idx = G.stationary_bootstrap_indices(n, 1, block, rng)[0]
-        ps.append(G.spa_test(D0[idx], reps=reps, mean_block=block, seed=s)["spa_p"])
-    ps = np.array(ps)
-    return dict(n_days=n, K=D.shape[1], sims=sims, reps=reps, rej5=float((ps < 0.05).mean()),
-                rej10=float((ps < 0.10).mean()), spa_p_actual=real["spa_p"],
-                col_corr_median=float(np.median(np.corrcoef(D0.T)[np.triu_indices(D.shape[1], 1)])))
+    cols, names = [], []
+    for v in ids[1:]:
+        d = dR[v] - dR[ids[0]]
+        if d.std() > 0 and tr.loc[tr["variant"] == v, "filled"].sum() > 0:
+            cols.append(d)
+            names.append(v)
+    return np.column_stack(cols), names
+
+
+def _sim_one(args):
+    import gate_stats as G
+    L, df, scale, n, reps, block, s = args
+    rng = np.random.default_rng(70_000 + s)
+    K = L.shape[0]
+    z = rng.standard_normal((n, K)) @ L.T
+    w = np.sqrt(df / rng.chisquare(df, (n, 1))) * np.sqrt((df - 2) / df)      # multivariate t, unit variance
+    return G.spa_test(z * w * scale, reps=reps, mean_block=block, seed=s)["spa_p"]
+
+
+def spa_size_on_run(run: str, sims: int = 1000, reps: int = 300, block: float = 10.0, seed: int = 0) -> dict:
+    """SPA size under H0 with the ENGINE's structure: FRESH draws (never a resample of one sample: resampling a
+    fixed sample was measured to inflate the rejection rate ~4x even for iid data) from a multivariate t with the
+    engine series' correlation matrix, column scales and pooled kurtosis; true means exactly 0; n = run length."""
+    from multiprocessing import Pool
+    from scipy import stats
+    D, names = engine_differences(run)
+    n, K = D.shape
+    C = np.corrcoef(D.T)
+    L = np.linalg.cholesky(C + 1e-9 * np.eye(K))
+    ex_kurt = float(np.median(stats.kurtosis(D, axis=0)))
+    df = max(4.2, 4 + 6 / max(ex_kurt, 1e-6))                                  # t excess kurtosis = 6 / (df - 4)
+    scale = D.std(axis=0)
+    with Pool() as pool:
+        ps = np.array(pool.map(_sim_one, [(L, df, scale, n, reps, block, seed + s) for s in range(sims)]))
+    return dict(n_days=n, K=K, sims=sims, reps=reps, rej5=float((ps < 0.05).mean()), rej10=float((ps < 0.10).mean()),
+                t_df=df, excess_kurtosis=ex_kurt, corr_median=float(np.median(C[np.triu_indices(K, 1)])),
+                lag1_autocorr_median=float(np.median([np.corrcoef(D[1:, j], D[:-1, j])[0, 1] for j in range(K)])),
+                versions=names)
 
 
 if __name__ == "__main__":
