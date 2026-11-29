@@ -13,8 +13,9 @@ Goal: a machine that, after ALL costs, makes more money than it loses. Fail fast
 ## Next step (do this first)
 1. `pip install -r requirements.txt && cd strategy_b && python -m pytest -q` → expect `165 passed` (~10 min; skips without the optional test libraries).
 2. Shirel sets `APCA_API_KEY_ID` / `APCA_API_SECRET_KEY` (free Alpaca account) in her shell or a gitignored `.env`.
-3. `python run_dev_a.py` (one command: probe → download → validate → DEV-A → ticks → rerun → shortlist → draft `docs/results-DEV-A.md`; stops at NO-GO). Step by step instead: `docs/strategy-B-data-runbook.md`.
-4. Read the draft with her: probe (GO / NO-GO, delisted-names line, 500-symbol line), data gate (+ `identity_warnings.csv`), the B0-replication sanity gate, then the numbers.
+3. Download + `validate` only (`fetch_b_data.py probe`, then the runbook stages), then **sign the prereg before the first DEV run** (its own rule; the decision list is `docs/roadmap-B.md` M2).
+4. `python run_dev_a.py` (one command: probe → download → validate → DEV-A → ticks → rerun → shortlist → draft `docs/results-DEV-A.md`; stops at NO-GO). Step by step instead: `docs/strategy-B-data-runbook.md`.
+5. Read the draft with her: probe (GO / NO-GO, delisted-names line, 500-symbol line), data gate (+ `identity_warnings.csv`), the B0-replication sanity gate, then the numbers.
 
 ## Files
 | Path | What |
@@ -38,6 +39,7 @@ Goal: a machine that, after ALL costs, makes more money than it loses. Fail fast
 | `strategy_b/spread_b.py` | Half-spread calibration from SIP quotes (`fetch_b_data.py quotes`), diagnostic only |
 | `strategy_b/to_parquet.py` | Optional Parquet copy of the data (identical results) |
 | `strategy_b/reference/b_mvb_ref.py` | Frozen pre-speed-work engine; never edit (equivalence test) |
+| `docs/roadmap-B.md` | Milestones M0–M8 with gates, kill points, checklists and the decision list |
 | `docs/strategy-B-final-plan-v3.md` | Authoritative plan: versions, testing protocol, regime/portfolio |
 | `docs/preregistration-B-draft.md` | Locked rules + pass gate (NOT signed yet; open choices marked [ ]) |
 | `docs/strategy-B-data-runbook.md` | Exact commands, time and disk estimates |
