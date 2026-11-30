@@ -1,0 +1,101 @@
+export const TASK_TYPES = [
+  'assignment', 'quiz', 'lecture', 'study', 'revision', 'reading', 'exam_prep', 'other',
+] as const;
+export type TaskType = (typeof TASK_TYPES)[number];
+
+export const TASK_STATUSES = ['todo', 'in_progress', 'done', 'cancelled'] as const;
+export type TaskStatus = (typeof TASK_STATUSES)[number];
+
+export const SESSION_STATUSES = ['planned', 'done', 'skipped'] as const;
+export type SessionStatus = (typeof SESSION_STATUSES)[number];
+
+export type TaskSource = 'manual' | 'moodle';
+
+export interface Course {
+  id: string;
+  name: string;
+  code: string | null;
+  institution: string | null;
+  color: string;
+  archived: 0 | 1;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface Task {
+  id: string;
+  title: string;
+  description: string | null;
+  course_id: string | null;
+  source: TaskSource;
+  type: TaskType;
+  estimated_minutes: number | null;
+  due_at: string | null;
+  priority: number;
+  status: TaskStatus;
+  completed_at: string | null;
+  url: string | null;
+  notes: string | null;
+  recurrence_rule_id: string | null;
+  occurrence_date: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface TaskFile {
+  id: string;
+  task_id: string;
+  name: string;
+  kind: 'link' | 'stored';
+  url: string | null;
+  storage_key: string | null;
+  created_at: string;
+}
+
+export interface StudySession {
+  id: string;
+  task_id: string;
+  start_at: string;
+  end_at: string;
+  status: SessionStatus;
+  actual_minutes: number | null;
+  notes: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface RecurrenceRule {
+  id: string;
+  title: string;
+  course_id: string | null;
+  type: TaskType;
+  estimated_minutes: number | null;
+  priority: number;
+  freq: 'daily' | 'weekly';
+  interval: number;
+  by_weekday: string | null;
+  start_date: string;
+  until_date: string | null;
+  session_time: string | null;
+  session_minutes: number | null;
+  due_offset_days: number | null;
+  timezone: string;
+  generated_through: string | null;
+  active: 0 | 1;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface SyncRun {
+  id: string;
+  source: string;
+  started_at: string;
+  finished_at: string | null;
+  status: 'running' | 'ok' | 'error';
+  seen: number;
+  created: number;
+  updated: number;
+  missing: number;
+  conflicts: number;
+  error: string | null;
+}

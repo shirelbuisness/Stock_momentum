@@ -1,0 +1,30 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "academic-os",
+  "main": "src/worker/index.ts",
+  "compatibility_date": "2026-11-01",
+  "workers_dev": false,
+  "assets": {
+    "directory": "./dist",
+    "binding": "ASSETS",
+    "not_found_handling": "single-page-application",
+    "run_worker_first": ["/api/*"]
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "academic-os",
+      // Replace with the id printed by `wrangler d1 create academic-os`.
+      "database_id": "00000000-0000-0000-0000-000000000000",
+      "migrations_dir": "migrations"
+    }
+  ],
+  // Every 6 hours: roll recurring occurrences forward; sync Moodle if MOODLE_ICAL_URL is set.
+  "triggers": { "crons": ["17 */6 * * *"] },
+  "vars": {
+    "TIMEZONE": "Asia/Jerusalem",
+    "MOODLE_SOURCE": "moodle:tau:2026"
+    // ACCESS_TEAM_DOMAIN, ACCESS_AUD, ALLOWED_EMAILS: set in the dashboard or here after creating the Access app.
+    // MOODLE_ICAL_URL: `wrangler secret put MOODLE_ICAL_URL` — never commit it.
+  }
+}

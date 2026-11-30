@@ -1,0 +1,141 @@
+import { newId, type Db } from '../db';
+import { addDays, addMinutes, localDate, localTime, zonedToUtc } from '../domain/time';
+import type { StudySession } from '../domain/types';
+import { asObject, defined, read, sessionStatus, ValidationError } from '../domain/validate';
+import { splitMinutes, taskProgress } from '../domain/workload';
+import { getTask } from './tasks';
+import { NotFoundError, updateRow } from './util';
+
+const UPDATABLE = ['start_at', 'end_at', 'status', 'actual_minutes', 'notes', 'updated_at'] as const;
+const MAX_SESSION_MINUTES = 12 * 60;
+
+/** Accepts {start_at, end_at} or {start_at, minutes}. */
+export function parseSessionInput(body: unknown, partial: boolean) {
+  const o = asObject(body);
+  const start_at = read.instant(o, 'start_at', { required: !partial });
+  let end_at = read.instant(o, 'end_at');
+  const minutes = read.int(o, 'minutes', { min: 1, max: MAX_SESSION_MINUTES });
+  if (minutes && end_at) throw new ValidationError('minutes', 'give either end_at or minutes, not both');
+  return defined({
+    start_at: start_at ?? undefined,
+    end_at: end_at ?? undefined,
+    minutes: minutes ?? undefined,
+    status: sessionStatus(o),
+    actual_minutes: read.int(o, 'actual_minutes', { min: 0, max: MAX_SESSION_MINUTES }),
+    notes: read.string(o, 'notes', { max: 5000 }),
+  });
+}
+
+type SessionInput = ReturnType<typeof parseSessionInput>;
+
+function checkSpan(start: string, end: string) {
+  if (end <= start) throw new ValidationError('end_at', 'must be after start_at');
+  if (Date.parse(end) - Date.parse(start) > MAX_SESSION_MINUTES * 60_000) {
+    throw new ValidationError('end_at', `a session can be at most ${MAX_SESSION_MINUTES / 60} hours`);
+  }
+}
+
+export function sessionInsert(db: Db, s: StudySession) {
+  return db.prepare(
+    `INSERT INTO study_sessions (id, task_id, start_at, end_at, status, actual_minutes, notes, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+  ).bind(s.id, s.task_id, s.start_at, s.end_at, s.status, s.actual_minutes, s.notes, s.created_at, s.updated_at);
+}
+
+export function buildSession(taskId: string, start: string, end: string, now: string): StudySession {
+  return {
+    id: newId(), task_id: taskId, start_at: start, end_at: end, status: 'planned',
+    actual_minutes: null, notes: null, created_at: now, updated_at: now,
+  };
+}
+
+export async function createSession(db: Db, taskId: string, input: SessionInput, now: string): Promise<StudySession> {
+  await getTask(db, taskId);
+  const start = input.start_at!;
+  const end = input.end_at ?? (input.minutes ? addMinutes(start, input.minutes) : undefined);
+  if (!end) throw new ValidationError('end_at', 'give end_at or minutes');
+  checkSpan(start, end);
+  const s = { ...buildSession(taskId, start, end, now), status: input.status ?? 'planned',
+    actual_minutes: input.actual_minutes ?? null, notes: input.notes ?? null };
+  await sessionInsert(db, s).run();
+  return s;
+}
+
+export async function getSession(db: Db, id: string): Promise<StudySession> {
+  const s = await db.prepare('SELECT * FROM study_sessions WHERE id = ?').bind(id).first<StudySession>();
+  if (!s) throw new NotFoundError('session', id);
+  return s;
+}
+
+/**
+ * Reschedule and/or record a session. Moving start_at alone keeps the session's length;
+ * `minutes` changes the length.
+ */
+export async function updateSession(db: Db, id: string, input: SessionInput, now: string): Promise<StudySession> {
+  const cur = await getSession(db, id);
+  const length = Date.parse(cur.end_at) - Date.parse(cur.start_at);
+  const start = input.start_at ?? cur.start_at;
+  const end = input.end_at ?? (input.minutes ? addMinutes(start, input.minutes)
+    : input.start_at ? new Date(Date.parse(start) + length).toISOString() : cur.end_at);
+  checkSpan(start, end);
+  const { minutes: _m, ...rest } = input;
+  await updateRow(db, 'study_sessions', id, { ...rest, start_at: start, end_at: end, updated_at: now }, UPDATABLE);
+  return getSession(db, id);
+}
+
+export async function deleteSession(db: Db, id: string): Promise<void> {
+  const r = await db.prepare('DELETE FROM study_sessions WHERE id = ?').bind(id).run();
+  if (!r.meta.changes) throw new NotFoundError('session', id);
+}
+
+export interface AgendaSession extends StudySession {
+  task_title: string;
+  task_type: string;
+  task_status: string;
+  course_id: string | null;
+  course_name: string | null;
+  course_color: string | null;
+}
+
+/** Sessions overlapping [from, to). */
+export async function listSessions(db: Db, from: string, to: string): Promise<AgendaSession[]> {
+  return (await db.prepare(
+    `SELECT s.*, t.title AS task_title, t.type AS task_type, t.status AS task_status, t.course_id,
+            c.name AS course_name, c.color AS course_color
+     FROM study_sessions s JOIN tasks t ON t.id = s.task_id LEFT JOIN courses c ON c.id = t.course_id
+     WHERE s.start_at < ? AND s.end_at > ? ORDER BY s.start_at`,
+  ).bind(to, from).all<AgendaSession>()).results;
+}
+
+export interface SplitInput { first_start: string; chunk_minutes: number; every_days: number; total_minutes?: number }
+
+export function parseSplitInput(body: unknown): SplitInput {
+  const o = asObject(body);
+  return {
+    first_start: read.instant(o, 'first_start', { required: true })!,
+    chunk_minutes: read.int(o, 'chunk_minutes', { min: 15, max: MAX_SESSION_MINUTES }) ?? 60,
+    every_days: read.int(o, 'every_days', { min: 1, max: 30 }) ?? 1,
+    total_minutes: read.int(o, 'total_minutes', { min: 1, max: 100_000 }) ?? undefined,
+  };
+}
+
+/**
+ * Plans the task's unscheduled remaining effort (or `total_minutes`) as sessions of at
+ * most `chunk_minutes`, one per `every_days` days at the same local time as `first_start`.
+ */
+export async function splitTask(db: Db, taskId: string, input: SplitInput, tz: string, now: string) {
+  const task = await getTask(db, taskId);
+  const sessions = (await db.prepare('SELECT * FROM study_sessions WHERE task_id = ?').bind(taskId).all<StudySession>()).results;
+  const total = input.total_minutes ?? taskProgress(task, sessions, now).unscheduled;
+  if (!total) throw new ValidationError('total_minutes', 'task has no unscheduled estimated effort; give total_minutes');
+  const chunks = splitMinutes(total, input.chunk_minutes);
+  if (chunks.length > 60) throw new ValidationError('chunk_minutes', 'would create more than 60 sessions');
+  const day0 = localDate(input.first_start, tz);
+  const time = localTime(input.first_start, tz);
+  const created = chunks.map((m, i) => {
+    const start = zonedToUtc(addDays(day0, i * input.every_days), time, tz);
+    return buildSession(taskId, start, addMinutes(start, m), now);
+  });
+  await db.batch(created.map((s) => sessionInsert(db, s)));
+  return created;
+}

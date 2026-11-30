@@ -1,0 +1,126 @@
+import { beforeEach, describe, expect, it } from 'vitest';
+import { deleteTask, updateTask } from '../src/repo/tasks';
+import { parseIcs } from '../src/sync/ical';
+import { applySnapshot, runSync } from '../src/sync/merge';
+import { MoodleIcalAdapter, eventToItem } from '../src/sync/moodle-ical';
+import type { ExternalItem, SourceSnapshot } from '../src/sync/types';
+import { createTestDb } from './sqlite-d1';
+
+// NOTE: all items below are hand-written test fixtures for the merge logic. They are not
+// Moodle data and say nothing about whether TAU's real export looks like this.
+const SRC = 'test-source';
+const T0 = '2026-11-30T08:00:00.000Z';
+const T1 = '2026-12-01T08:00:00.000Z';
+const course = { externalId: 'C1', name: 'Course One' };
+const item = (id: string, over: Partial<ExternalItem> = {}): ExternalItem => ({
+  externalId: id, title: `Item ${id}`, type: 'assignment', dueAt: '2026-12-05T21:59:00.000Z',
+  url: null, description: null, course, ...over,
+});
+const snap = (items: ExternalItem[], window: SourceSnapshot['window'] = null): SourceSnapshot => ({ source: SRC, items, window });
+
+let db: ReturnType<typeof createTestDb>;
+beforeEach(() => { db = createTestDb(); });
+const tasks = async () => (await db.prepare('SELECT * FROM tasks ORDER BY title').all<Record<string, unknown>>()).results;
+const link = async (id: string) => db.prepare('SELECT * FROM external_links WHERE source = ? AND external_id = ?').bind(SRC, `item:${id}`).first<Record<string, string | null>>();
+
+describe('sync merge', () => {
+  it('imports once; repeated syncs create no duplicates', async () => {
+    const r1 = await applySnapshot(db, snap([item('1'), item('2'), item('1')]), T0);
+    expect(r1).toMatchObject({ seen: 2, created: 2 });
+    const r2 = await applySnapshot(db, snap([item('1'), item('2')]), T1);
+    expect(r2).toMatchObject({ seen: 2, created: 0, updated: 0 });
+    expect(await tasks()).toHaveLength(2);
+    expect((await db.prepare('SELECT COUNT(*) n FROM courses').first<{ n: number }>())!.n).toBe(1);
+    expect((await tasks())[0]!.source).toBe('moodle');
+  });
+
+  it('remote changes update untouched fields; user edits win and are recorded as conflicts', async () => {
+    await applySnapshot(db, snap([item('1')]), T0);
+    const [t] = await tasks();
+    await updateTask(db, t!.id as string, { title: 'My title', priority: 1, estimated_minutes: 90, status: 'in_progress' }, T0);
+
+    const r = await applySnapshot(db, snap([item('1', { title: 'Renamed upstream', dueAt: '2026-12-06T21:59:00.000Z' })]), T1);
+    expect(r).toMatchObject({ updated: 1, conflicts: 1 });
+    const [after] = await tasks();
+    expect(after).toMatchObject({
+      title: 'My title',                    // user-edited: kept
+      due_at: '2026-12-06T21:59:00.000Z',   // untouched: follows Moodle
+      priority: 1, estimated_minutes: 90, status: 'in_progress', // user-owned: never written
+    });
+    expect(JSON.parse((await link('1'))!.conflicts_json!)).toEqual([{ field: 'title', local: 'My title', remote: 'Renamed upstream' }]);
+
+    // When the user's value later matches upstream, the conflict clears.
+    await applySnapshot(db, snap([item('1', { title: 'My title', dueAt: '2026-12-06T21:59:00.000Z' })]), T1);
+    expect((await link('1'))!.conflicts_json).toBeNull();
+  });
+
+  it('missing items are flagged, never deleted, and only inside the snapshot window', async () => {
+    await applySnapshot(db, snap([item('in', { dueAt: '2026-12-03T10:00:00.000Z' }), item('old', { dueAt: '2026-11-01T10:00:00.000Z' })]), T0);
+    const window = { from: '2026-12-01T00:00:00.000Z', to: '2026-12-15T00:00:00.000Z' };
+    const r = await applySnapshot(db, snap([], window), T1);
+    expect(r.missing).toBe(1);
+    expect((await link('in'))!.remote_status).toBe('missing');
+    expect((await link('old'))!.remote_status).toBe('present');
+    expect(await tasks()).toHaveLength(2);
+    // It comes back → present again.
+    await applySnapshot(db, snap([item('in', { dueAt: '2026-12-03T10:00:00.000Z' })], window), T1);
+    expect((await link('in'))!).toMatchObject({ remote_status: 'present', missing_since: null });
+  });
+
+  it('a task the user deleted is not resurrected', async () => {
+    await applySnapshot(db, snap([item('1')]), T0);
+    await deleteTask(db, (await tasks())[0]!.id as string);
+    await applySnapshot(db, snap([item('1', { title: 'changed' })]), T1);
+    expect(await tasks()).toHaveLength(0);
+  });
+
+  it('course renames follow upstream unless the user renamed the course', async () => {
+    await applySnapshot(db, snap([item('1')]), T0);
+    await applySnapshot(db, snap([item('1', { course: { externalId: 'C1', name: 'Course 1 (2026)' } })]), T1);
+    expect((await db.prepare('SELECT name FROM courses').first<{ name: string }>())!.name).toBe('Course 1 (2026)');
+    await db.prepare(`UPDATE courses SET name = 'Algorithms'`).run();
+    await applySnapshot(db, snap([item('1', { course: { externalId: 'C1', name: 'Something else' } })]), T1);
+    expect((await db.prepare('SELECT name FROM courses').first<{ name: string }>())!.name).toBe('Algorithms');
+  });
+
+  it('runSync records success and errors in sync_runs', async () => {
+    const ok = await runSync(db, { source: SRC, fetchSnapshot: async () => snap([item('1')]) }, new Date(T0));
+    expect(ok).toMatchObject({ ok: true, created: 1 });
+    const bad = await runSync(db, { source: SRC, fetchSnapshot: async () => { throw new Error('boom'); } }, new Date(T1));
+    expect(bad).toMatchObject({ ok: false, error: 'boom' });
+    const runs = (await db.prepare('SELECT status, error FROM sync_runs ORDER BY started_at').all()).results;
+    expect(runs).toEqual([{ status: 'ok', error: null }, { status: 'error', error: 'boom' }]);
+  });
+});
+
+describe('iCalendar parsing (generic RFC 5545 fixture)', () => {
+  const ics = [
+    'BEGIN:VCALENDAR', 'VERSION:2.0',
+    'BEGIN:VEVENT', 'UID:4242@example.org', 'SUMMARY:Homework 3 is due', 'DESCRIPTION:Line one\\nline two\\, with comma',
+    ' continued', 'DTSTART:20261205T215900Z', 'CATEGORIES:CS101', 'END:VEVENT',
+    'BEGIN:VEVENT', 'UID:77@example.org', 'SUMMARY:Local time event', 'DTSTART;TZID=Asia/Jerusalem:20261210T100000', 'END:VEVENT',
+    'BEGIN:VEVENT', 'UID:78@example.org', 'SUMMARY:All day', 'DTSTART;VALUE=DATE:20261211', 'END:VEVENT',
+    'BEGIN:VEVENT', 'SUMMARY:no uid is skipped', 'END:VEVENT',
+    'END:VCALENDAR',
+  ].join('\r\n');
+
+  it('unfolds, unescapes and normalises dates to UTC', () => {
+    const ev = parseIcs(ics, 'Asia/Jerusalem');
+    expect(ev).toHaveLength(3);
+    expect(ev[0]).toMatchObject({ uid: '4242@example.org', description: 'Line one\nline two, with commacontinued', start: '2026-12-05T21:59:00.000Z', categories: ['CS101'] });
+    expect(ev[1]!.start).toBe('2026-12-10T08:00:00.000Z');
+    expect(ev[2]!.start).toBe('2026-12-11T21:59:00.000Z'); // date-only → 23:59 local
+    expect(eventToItem(ev[0]!)).toMatchObject({ externalId: '4242', type: 'assignment', course: { externalId: 'CS101' } });
+  });
+
+  it('adapter rejects non-calendar responses without leaking the URL', async () => {
+    const secretUrl = 'https://moodle.example/calendar/export_execute.php?userid=1&authtoken=SECRET';
+    const a = new MoodleIcalAdapter('s', secretUrl, 'Asia/Jerusalem', async () => new Response('Invalid authentication', { status: 200 }));
+    await expect(a.fetchSnapshot(new Date(T0))).rejects.toThrow(/not an iCalendar response/);
+    const b = new MoodleIcalAdapter('s', secretUrl, 'Asia/Jerusalem', async () => { throw new Error(`failed ${secretUrl}`); });
+    const err = await b.fetchSnapshot(new Date(T0)).catch((e: Error) => e.message);
+    expect(err).not.toContain('SECRET');
+    const c = new MoodleIcalAdapter('s', secretUrl, 'Asia/Jerusalem', async () => new Response(ics, { status: 200 }));
+    expect((await c.fetchSnapshot(new Date(T0))).items).toHaveLength(3);
+  });
+});
