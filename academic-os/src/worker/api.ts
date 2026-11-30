@@ -2,25 +2,34 @@ import type { Db } from '../db';
 import { ValidationError } from '../domain/validate';
 import { createCourse, deleteCourse, listCourses, parseCourseInput, updateCourse } from '../repo/courses';
 import { exportCalendar, exportWorkspace } from '../repo/export';
+import { isLegacyOwner, claimLegacyRows, legacyStatus } from '../repo/ownership';
 import { getOverview } from '../repo/overview';
 import { createRule, deleteRule, listRules, materializeAll, parseRuleInput, updateRule } from '../repo/recurrences';
 import {
   createSession, deleteSession, listSessions, parseSessionInput, parseSplitInput, splitTask, updateSession,
 } from '../repo/sessions';
 import {
+  createIntegration, deleteIntegration, listIntegrations, parseIntegrationInput, updateIntegration,
+} from '../repo/integrations';
+import {
   addTaskFile, createTask, deleteTask, deleteTaskFile, getTaskDetail, listTasksWithProgress, parseTaskInput,
   updateTask, type NewTask,
 } from '../repo/tasks';
 import { parseUserPatch, updateUser, type User } from '../repo/users';
-import { NotFoundError } from '../repo/util';
+import { ConflictError, NotFoundError, PreconditionRequiredError, requireVersion } from '../repo/util';
+import type { KeyRing } from '../sync/secrets';
+import { syncUserIntegrations } from '../sync/integrations';
 
 export interface ApiContext {
   db: Db;
   /** The authenticated user. Every repository call is scoped to user.id; it never comes from the request. */
   user: User;
   now: () => string;
-  /** Present only when a sync source is configured for this user. */
-  syncNow?: () => Promise<unknown>;
+  /** Integration secret key; null when INTEGRATION_KEY is not configured. */
+  ring: KeyRing | null;
+  /** Identity allowed to claim pre-multi-user rows (LEGACY_OWNER_EMAIL). */
+  legacyOwnerEmail?: string;
+  fetchFn?: typeof fetch;
 }
 
 type Handler = (ctx: ApiContext, req: Request, params: Record<string, string>, url: URL) => Promise<unknown>;
@@ -36,21 +45,30 @@ const body = async (req: Request) => {
 };
 const uid = (c: ApiContext) => c.user.id;
 const tz = (c: ApiContext) => c.user.timezone;
+const me = (c: ApiContext, u: User = c.user) => ({
+  timezone: u.timezone, week_start: u.week_start, daily_study_minutes: u.daily_study_minutes,
+  email: u.email, version: u.version,
+  integrations_available: !!c.ring,
+  is_legacy_owner: isLegacyOwner(u.email, c.legacyOwnerEmail),
+});
 
-route('GET', '/api/me', async (c) => ({ timezone: c.user.timezone, week_start: c.user.week_start, email: c.user.email, sync_configured: !!c.syncNow }));
+route('GET', '/api/me', async (c) => me(c));
 route('PATCH', '/api/me', async (c, r) => {
-  const u = await updateUser(c.db, uid(c), parseUserPatch(await body(r)), c.now());
-  return { timezone: u.timezone, week_start: u.week_start, email: u.email, sync_configured: !!c.syncNow };
+  const b = await body(r);
+  return me(c, await updateUser(c.db, uid(c), parseUserPatch(b), requireVersion(b), c.now()));
 });
 
 route('GET', '/api/overview', async (c) => {
   await materializeAll(c.db, c.now(), uid(c));
-  return getOverview(c.db, uid(c), c.now(), tz(c));
+  return getOverview(c.db, uid(c), c.now(), tz(c), c.user.daily_study_minutes);
 });
 
 route('GET', '/api/courses', (c, _r, _p, u) => listCourses(c.db, uid(c), u.searchParams.get('archived') === '1'));
 route('POST', '/api/courses', async (c, r) => createCourse(c.db, uid(c), parseCourseInput(await body(r), false), c.now()));
-route('PATCH', '/api/courses/:id', async (c, r, p) => updateCourse(c.db, uid(c), p.id!, parseCourseInput(await body(r), true), c.now()));
+route('PATCH', '/api/courses/:id', async (c, r, p) => {
+  const b = await body(r);
+  return updateCourse(c.db, uid(c), p.id!, parseCourseInput(b, true), requireVersion(b), c.now());
+});
 route('DELETE', '/api/courses/:id', async (c, _r, p) => { await deleteCourse(c.db, uid(c), p.id!); return { ok: true }; });
 
 route('GET', '/api/tasks', (c, _r, _p, u) => {
@@ -62,7 +80,10 @@ route('GET', '/api/tasks', (c, _r, _p, u) => {
 });
 route('POST', '/api/tasks', async (c, r) => createTask(c.db, uid(c), parseTaskInput(await body(r), false) as NewTask, c.now()));
 route('GET', '/api/tasks/:id', (c, _r, p) => getTaskDetail(c.db, uid(c), p.id!, c.now()));
-route('PATCH', '/api/tasks/:id', async (c, r, p) => updateTask(c.db, uid(c), p.id!, parseTaskInput(await body(r), true), c.now()));
+route('PATCH', '/api/tasks/:id', async (c, r, p) => {
+  const b = await body(r);
+  return updateTask(c.db, uid(c), p.id!, parseTaskInput(b, true), requireVersion(b), c.now());
+});
 route('DELETE', '/api/tasks/:id', async (c, _r, p) => { await deleteTask(c.db, uid(c), p.id!); return { ok: true }; });
 route('POST', '/api/tasks/:id/sessions', async (c, r, p) => createSession(c.db, uid(c), p.id!, parseSessionInput(await body(r), false), c.now()));
 route('POST', '/api/tasks/:id/split', async (c, r, p) => splitTask(c.db, uid(c), p.id!, parseSplitInput(await body(r)), tz(c), c.now()));
@@ -77,29 +98,58 @@ route('GET', '/api/sessions', (c, _r, _p, u) => {
   }
   return listSessions(c.db, uid(c), new Date(from).toISOString(), new Date(to).toISOString());
 });
-route('PATCH', '/api/sessions/:id', async (c, r, p) => updateSession(c.db, uid(c), p.id!, parseSessionInput(await body(r), true), c.now()));
+route('PATCH', '/api/sessions/:id', async (c, r, p) => {
+  const b = await body(r);
+  return updateSession(c.db, uid(c), p.id!, parseSessionInput(b, true), requireVersion(b), c.now());
+});
 route('DELETE', '/api/sessions/:id', async (c, _r, p) => { await deleteSession(c.db, uid(c), p.id!); return { ok: true }; });
 
 route('GET', '/api/recurrences', (c) => listRules(c.db, uid(c)));
 route('POST', '/api/recurrences', async (c, r) => createRule(c.db, uid(c), parseRuleInput(await body(r), false), tz(c), c.now()));
-route('PATCH', '/api/recurrences/:id', async (c, r, p) => updateRule(c.db, uid(c), p.id!, parseRuleInput(await body(r), true), c.now()));
+route('PATCH', '/api/recurrences/:id', async (c, r, p) => {
+  const b = await body(r);
+  return updateRule(c.db, uid(c), p.id!, parseRuleInput(b, true), requireVersion(b), c.now());
+});
 route('DELETE', '/api/recurrences/:id', async (c, _r, p) => { await deleteRule(c.db, uid(c), p.id!, c.now()); return { ok: true }; });
 
+route('GET', '/api/integrations', (c) => listIntegrations(c.db, uid(c)));
+route('POST', '/api/integrations', async (c, r) => createIntegration(c.db, c.ring, uid(c), parseIntegrationInput(await body(r), false), c.now()));
+route('PATCH', '/api/integrations/:id', async (c, r, p) => {
+  const b = await body(r);
+  return updateIntegration(c.db, c.ring, uid(c), p.id!, parseIntegrationInput(b, true), requireVersion(b), c.now());
+});
+route('DELETE', '/api/integrations/:id', async (c, _r, p) => { await deleteIntegration(c.db, uid(c), p.id!); return { ok: true }; });
+route('POST', '/api/sync/run', async (c) => {
+  if (!c.ring) throw new ValidationError('sync', 'integrations are not configured on this server');
+  return syncUserIntegrations(c.db, c.ring, uid(c), tz(c), new Date(), c.fetchFn);
+});
 route('GET', '/api/sync/runs', async (c) =>
   (await c.db.prepare('SELECT * FROM sync_runs WHERE user_id = ? ORDER BY started_at DESC LIMIT 20').bind(uid(c)).all()).results);
-route('POST', '/api/sync/run', async (c) => {
-  if (!c.syncNow) throw new ValidationError('sync', 'no sync source is configured for this account');
-  return c.syncNow();
-});
 
-const attachment = (content: string, type: string, filename: string) => new Response(content, {
-  headers: { 'content-type': type, 'content-disposition': `attachment; filename="${filename}"`, 'cache-control': 'no-store' },
-});
-route('GET', '/api/export.json', async (c) => attachment(
-  JSON.stringify(await exportWorkspace(c.db, uid(c), c.now()), null, 2), 'application/json; charset=utf-8',
-  `academic-os-${c.now().slice(0, 10)}.json`));
-route('GET', '/api/export.ics', async (c) => attachment(
-  await exportCalendar(c.db, uid(c), c.now()), 'text/calendar; charset=utf-8', 'academic-os.ics'));
+// One-time claim of rows created before multi-user support. Owner only; see repo/ownership.ts.
+const requireLegacyOwner = (c: ApiContext) => {
+  if (!isLegacyOwner(c.user.email, c.legacyOwnerEmail)) throw new ForbiddenError();
+};
+route('GET', '/api/admin/legacy', async (c) => { requireLegacyOwner(c); return legacyStatus(c.db); });
+route('POST', '/api/admin/legacy/claim', async (c) => { requireLegacyOwner(c); return claimLegacyRows(c.db, uid(c), c.now()); });
+
+class ForbiddenError extends Error {}
+
+route('GET', '/api/export.json', async (c) => new Response(
+  JSON.stringify(await exportWorkspace(c.db, uid(c), c.now()), null, 2), {
+    headers: {
+      'content-type': 'application/json; charset=utf-8',
+      'content-disposition': `attachment; filename="academic-os-${c.now().slice(0, 10)}.json"`,
+      'cache-control': 'no-store',
+    },
+  }));
+route('GET', '/api/export.ics', async (c) => new Response(await exportCalendar(c.db, uid(c), c.now()), {
+  headers: {
+    'content-type': 'text/calendar; charset=utf-8',
+    'content-disposition': 'attachment; filename="academic-os.ics"',
+    'cache-control': 'no-store',
+  },
+}));
 
 const json = (data: unknown, status = 200) =>
   new Response(JSON.stringify(data), {
@@ -117,10 +167,17 @@ export async function handleApi(ctx: ApiContext, req: Request): Promise<Response
     if (method !== req.method) continue;
     try {
       const out = await h(ctx, req, m.groups ?? {}, url);
-      return out instanceof Response ? out : json(out, req.method === 'POST' ? 201 : 200);
+      if (out instanceof Response) return out;
+      return json(out, req.method === 'POST' && !url.pathname.endsWith('/sync/run') && !url.pathname.endsWith('/claim') ? 201 : 200);
     } catch (e) {
       if (e instanceof ValidationError) return json({ error: e.message, field: e.field }, 400);
       if (e instanceof NotFoundError) return json({ error: e.message }, 404);
+      if (e instanceof PreconditionRequiredError) return json({ error: e.message }, 428);
+      if (e instanceof ForbiddenError) return json({ error: 'forbidden' }, 403);
+      if (e instanceof ConflictError) {
+        // The client keeps its unsaved input and gets the latest version to reconcile.
+        return json({ error: 'stale_version', current: e.current }, 409);
+      }
       if (e instanceof Error && /FOREIGN KEY|CHECK constraint/i.test(e.message)) return json({ error: 'invalid reference or value' }, 400);
       console.error('api error', req.method, url.pathname, e instanceof Error ? e.message : 'unknown');
       return json({ error: 'internal error' }, 500);

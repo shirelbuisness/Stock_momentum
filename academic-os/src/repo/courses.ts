@@ -1,7 +1,7 @@
 import { newId, type Db } from '../db';
 import { asObject, defined, read, ValidationError } from '../domain/validate';
 import type { Course } from '../domain/types';
-import { NotFoundError, updateRow } from './util';
+import { ConflictError, NotFoundError, updateWhere } from './util';
 
 const UPDATABLE = ['name', 'code', 'institution', 'color', 'archived', 'updated_at'] as const;
 
@@ -23,7 +23,7 @@ export function parseCourseInput(body: unknown, partial: boolean) {
 export async function createCourse(db: Db, userId: string, input: ReturnType<typeof parseCourseInput>, now: string): Promise<Course> {
   const c: Course = {
     id: newId(), name: input.name!, code: input.code ?? null, institution: input.institution ?? null,
-    color: input.color ?? '#4f6bed', archived: (input.archived ?? 0) as 0 | 1, created_at: now, updated_at: now,
+    color: input.color ?? '#4f6bed', archived: (input.archived ?? 0) as 0 | 1, created_at: now, updated_at: now, version: 1,
   };
   await db.prepare(
     `INSERT INTO courses (id, user_id, name, code, institution, color, archived, created_at, updated_at)
@@ -50,9 +50,16 @@ export async function assertOwnCourse(db: Db, userId: string, courseId: string |
   if (!c) throw new ValidationError('course_id', 'unknown course');
 }
 
-export async function updateCourse(db: Db, userId: string, id: string, patch: ReturnType<typeof parseCourseInput>, now: string): Promise<Course> {
-  await getCourse(db, userId, id);
-  await updateRow(db, 'courses', id, { ...patch, updated_at: now }, UPDATABLE);
+/** Applies only if the course is still at `expectedVersion`; otherwise throws ConflictError. */
+export async function updateCourse(
+  db: Db, userId: string, id: string, patch: ReturnType<typeof parseCourseInput>, expectedVersion: number, now: string,
+): Promise<Course> {
+  const cur = await getCourse(db, userId, id);
+  if (cur.version !== expectedVersion) throw new ConflictError(cur);
+  const stmt = updateWhere(db, 'courses', { ...patch, updated_at: now, version: cur.version + 1 }, [...UPDATABLE, 'version'],
+    'id = ? AND user_id = ? AND version = ?', [id, userId, expectedVersion]);
+  const r = stmt ? await stmt.run() : { meta: { changes: 1 } };
+  if (!r.meta.changes) throw new ConflictError(await getCourse(db, userId, id));
   return getCourse(db, userId, id);
 }
 

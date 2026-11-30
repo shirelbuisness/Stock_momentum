@@ -60,7 +60,7 @@ describe('sync merge', () => {
   it('remote changes update untouched fields; user edits win and are recorded as conflicts', async () => {
     await applySnapshot(db, uid, snap([item('1')]), T0);
     const [t] = await tasks();
-    await updateTask(db, uid, t!.id as string, { title: 'My title', priority: 1, estimated_minutes: 90, status: 'in_progress' }, T0);
+    await updateTask(db, uid, t!.id as string, { title: 'My title', priority: 1, estimated_minutes: 90, status: 'in_progress' }, 1, T0);
 
     const r = await applySnapshot(db, uid, snap([item('1', { title: 'Renamed upstream', dueAt: '2026-12-06T21:59:00.000Z' })]), T1);
     expect(r).toMatchObject({ updated: 1, conflicts: 1 });

@@ -19,13 +19,14 @@
       "migrations_dir": "migrations"
     }
   ],
-  // Every 6 hours: roll recurring occurrences forward; sync Moodle if MOODLE_ICAL_URL is set.
+  // Every 6 hours: roll recurring occurrences forward; sync each user's enabled integrations.
   "triggers": { "crons": ["17 */6 * * *"] },
   "vars": {
     // Default timezone for new users; each user's own setting (Settings) overrides it.
     "TIMEZONE": "UTC"
     // ACCESS_TEAM_DOMAIN, ACCESS_AUD, ALLOWED_EMAILS: set in the dashboard or here after creating the Access app.
-    // Interim single-account sync (off unless all three are set): MOODLE_SOURCE (e.g. "moodle:tau:2026"),
-    // MOODLE_OWNER_EMAIL, and the secret MOODLE_ICAL_URL (`wrangler secret put`, never commit it).
+    // Per-user connections are created in Settings. Secrets (never commit them):
+    //   wrangler secret put INTEGRATION_KEY     (base64 of 32 random bytes)
+    //   LEGACY_OWNER_EMAIL: optional, the one identity that may claim pre-multi-user rows.
   }
 }

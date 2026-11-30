@@ -12,6 +12,7 @@ export type SessionStatus = (typeof SESSION_STATUSES)[number];
 export type TaskSource = 'manual' | 'moodle';
 
 export interface Course {
+  version: number;
   id: string;
   name: string;
   code: string | null;
@@ -23,6 +24,7 @@ export interface Course {
 }
 
 export interface Task {
+  version: number;
   id: string;
   title: string;
   description: string | null;
@@ -53,6 +55,7 @@ export interface TaskFile {
 }
 
 export interface StudySession {
+  version: number;
   id: string;
   task_id: string;
   start_at: string;
@@ -65,6 +68,7 @@ export interface StudySession {
 }
 
 export interface RecurrenceRule {
+  version: number;
   id: string;
   user_id: string;
   title: string;

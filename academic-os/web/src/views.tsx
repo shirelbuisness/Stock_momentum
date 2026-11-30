@@ -15,7 +15,7 @@ function TaskLine({ t, ctx }: { t: TaskRow; ctx: AppCtx }) {
   const p = t.progress;
   const toggle = async (e: Event) => {
     e.stopPropagation();
-    try { await api.updateTask(t.id, { status: t.status === 'done' ? 'todo' : 'done' }); ctx.refresh(); } catch (err) { ctx.reportError(err); }
+    try { await api.updateTask(t.id, t.version, { status: t.status === 'done' ? 'todo' : 'done' }); ctx.refresh(); } catch (err) { ctx.reportError(err); }
   };
   // The row is clickable for mouse/touch; the title is a real button for keyboard and screen readers.
   return (
@@ -114,9 +114,13 @@ export function OverviewView({ ctx }: { ctx: AppCtx }) {
       <div class="cols">
         <section>
           {o.missed.length > 0 && <MissedSessions sessions={o.missed} ctx={ctx} />}
+          {o.suggestions.length === 0 && o.budget.left_minutes === 0 && (
+            <p class="muted small">Today's planned time already uses your {minutes(o.budget.daily_minutes)} study budget.</p>
+          )}
           {o.suggestions.length > 0 && (
             <section class="card">
               <h3>Suggested focus today</h3>
+              <p class="muted small">{minutes(o.budget.suggested_minutes)} suggested of {minutes(o.budget.left_minutes)} left today ({minutes(o.budget.daily_minutes)} available, {minutes(o.budget.planned_today_minutes)} already planned).</p>
               <ol class="plain suggestions">
                 {o.suggestions.map((s) => {
                   const c = s.course_id ? ctx.courseById.get(s.course_id) : undefined;
@@ -129,7 +133,7 @@ export function OverviewView({ ctx }: { ctx: AppCtx }) {
                   );
                 })}
               </ol>
-              <p class="muted small">Ranked by deadline pressure on unplanned work, then priority. Open a task to schedule it.</p>
+              <p class="muted small">Order: overdue work; then deadline work by the daily amount it still needs; then undated work by priority, favouring the course you studied least this week. Open a task to schedule it.</p>
             </section>
           )}
           {BUCKETS.map(([k, label]) => o.buckets[k].length > 0 && (
@@ -179,9 +183,9 @@ function MissedSessions({ sessions, ctx }: { sessions: AgendaSession[]; ctx: App
               <span class="muted small"> · {fmtDateTime(s.start_at)} · {minutes(Math.round((Date.parse(s.end_at) - Date.parse(s.start_at)) / 60000))}</span>
             </div>
             <div class="actions">
-              <button class="small" onClick={() => act(() => api.updateSession(s.id, { status: 'done' }))}>I did it</button>
-              <button class="small" onClick={() => act(() => api.updateSession(s.id, { start_at: nextDaySameTime(s) }))}>Move to tomorrow</button>
-              <button class="small" onClick={() => act(() => api.updateSession(s.id, { status: 'skipped' }))}>Skip</button>
+              <button class="small" onClick={() => act(() => api.updateSession(s.id, s.version, { status: 'done' }))}>I did it</button>
+              <button class="small" onClick={() => act(() => api.updateSession(s.id, s.version, { start_at: nextDaySameTime(s) }))}>Move to tomorrow</button>
+              <button class="small" onClick={() => act(() => api.updateSession(s.id, s.version, { status: 'skipped' }))}>Skip</button>
             </div>
           </li>
         ))}
@@ -237,7 +241,7 @@ function groupByDay(sessions: AgendaSession[]): [string, AgendaSession[]][] {
 
 function SessionLine({ s, ctx }: { s: AgendaSession; ctx: AppCtx }) {
   const mark = async (status: 'done' | 'skipped' | 'planned') => {
-    try { await api.updateSession(s.id, { status }); ctx.refresh(); } catch (e) { ctx.reportError(e); }
+    try { await api.updateSession(s.id, s.version, { status }); ctx.refresh(); } catch (e) { ctx.reportError(e); }
   };
   const past = s.end_at < new Date().toISOString();
   return (

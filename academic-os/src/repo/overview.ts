@@ -21,6 +21,12 @@ export interface Overview {
     planned_today_minutes: number;      // planned (not yet done) session time left today
     at_risk: { id: string; title: string; due_at: string; unscheduled: number }[];
   };
+  budget: {
+    daily_minutes: number;          // the student's available study time per day (setting)
+    planned_today_minutes: number;  // planned, not yet done, from now until tomorrow
+    left_minutes: number;           // daily_minutes − planned_today_minutes (never below 0)
+    suggested_minutes: number;      // sum of suggestions; never exceeds left_minutes
+  };
   suggestions: Suggestion[];
   courses: CourseBalance[];
   missed: AgendaSession[];
@@ -28,7 +34,7 @@ export interface Overview {
   last_sync: SyncRun | null;
 }
 
-export async function getOverview(db: Db, userId: string, now: string, tz: string): Promise<Overview> {
+export async function getOverview(db: Db, userId: string, now: string, tz: string, dailyMinutes: number): Promise<Overview> {
   const today = localDate(now, tz);
   const weekEnd = addDays(today, 6);
   const tasks = await listTasksWithProgress(db, userId, { status: 'open' }, now);
@@ -77,9 +83,16 @@ export async function getOverview(db: Db, userId: string, now: string, tz: strin
 
   const last_sync = await db.prepare('SELECT * FROM sync_runs WHERE user_id = ? ORDER BY started_at DESC LIMIT 1')
     .bind(userId).first<SyncRun>();
+  const leftToday = Math.max(0, dailyMinutes - w.planned_today_minutes);
+  const sug = suggestToday(plan, now, today, {
+    budgetMinutes: leftToday,
+    courseStudied7d: new Map(balance.map((b) => [b.course_id, b.done_last_7d_minutes])),
+  });
   return {
     now, today, timezone: tz, buckets, workload: w,
-    suggestions: suggestToday(plan, now, today),
+    budget: { daily_minutes: dailyMinutes, planned_today_minutes: w.planned_today_minutes,
+      left_minutes: leftToday, suggested_minutes: sug.allocated },
+    suggestions: sug.items,
     courses: balance,
     missed: await listMissedSessions(db, userId, now),
     agenda, last_sync,

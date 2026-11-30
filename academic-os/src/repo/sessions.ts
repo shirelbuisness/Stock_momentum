@@ -4,12 +4,12 @@ import type { StudySession } from '../domain/types';
 import { asObject, defined, read, sessionStatus, ValidationError } from '../domain/validate';
 import { splitMinutes, taskProgress } from '../domain/workload';
 import { getTask } from './tasks';
-import { NotFoundError, updateRow } from './util';
+import { ConflictError, NotFoundError, updateWhere } from './util';
 
 // Sessions have no user_id column: they are owned through their task, and every query
 // below joins or sub-selects tasks.user_id.
 
-const UPDATABLE = ['start_at', 'end_at', 'status', 'actual_minutes', 'notes', 'updated_at'] as const;
+const UPDATABLE = ['start_at', 'end_at', 'status', 'actual_minutes', 'notes', 'updated_at', 'version'] as const;
 const MAX_SESSION_MINUTES = 12 * 60;
 
 /** Accepts {start_at, end_at} or {start_at, minutes}. */
@@ -48,7 +48,7 @@ export function sessionInsert(db: Db, s: StudySession) {
 export function buildSession(taskId: string, start: string, end: string, now: string): StudySession {
   return {
     id: newId(), task_id: taskId, start_at: start, end_at: end, status: 'planned',
-    actual_minutes: null, notes: null, created_at: now, updated_at: now,
+    actual_minutes: null, notes: null, created_at: now, updated_at: now, version: 1,
   };
 }
 
@@ -74,17 +74,22 @@ export async function getSession(db: Db, userId: string, id: string): Promise<St
 
 /**
  * Reschedule and/or record a session. Moving start_at alone keeps the session's length;
- * `minutes` changes the length.
+ * `minutes` changes the length. Applies only at `expectedVersion`.
  */
-export async function updateSession(db: Db, userId: string, id: string, input: SessionInput, now: string): Promise<StudySession> {
+export async function updateSession(db: Db, userId: string, id: string, input: SessionInput, expectedVersion: number, now: string): Promise<StudySession> {
   const cur = await getSession(db, userId, id); // ownership check
+  if (cur.version !== expectedVersion) throw new ConflictError(cur);
   const length = Date.parse(cur.end_at) - Date.parse(cur.start_at);
   const start = input.start_at ?? cur.start_at;
   const end = input.end_at ?? (input.minutes ? addMinutes(start, input.minutes)
     : input.start_at ? new Date(Date.parse(start) + length).toISOString() : cur.end_at);
   checkSpan(start, end);
   const { minutes: _m, ...rest } = input;
-  await updateRow(db, 'study_sessions', id, { ...rest, start_at: start, end_at: end, updated_at: now }, UPDATABLE);
+  const stmt = updateWhere(db, 'study_sessions',
+    { ...rest, start_at: start, end_at: end, updated_at: now, version: expectedVersion + 1 }, UPDATABLE,
+    'id = ? AND version = ? AND task_id IN (SELECT id FROM tasks WHERE user_id = ?)', [id, expectedVersion, userId]);
+  const r = stmt ? await stmt.run() : { meta: { changes: 1 } };
+  if (!r.meta.changes) throw new ConflictError(await getSession(db, userId, id));
   return getSession(db, userId, id);
 }
 

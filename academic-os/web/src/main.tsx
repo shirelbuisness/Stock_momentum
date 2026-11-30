@@ -1,7 +1,7 @@
 import { render } from 'preact';
 import { useCallback, useEffect, useState } from 'preact/hooks';
 import type { Course } from '../../src/domain/types';
-import { api, type Me } from './api';
+import { api, ApiError, type Me } from './api';
 import { CoursesView, RecurringView, SettingsView } from './settings';
 import { TaskPanel } from './task-panel';
 import { OverviewView, TasksView, WeekView } from './views';
@@ -34,7 +34,11 @@ function App() {
   const [panel, setPanel] = useState<string | 'new' | null>(null);
   const [error, setError] = useState<string | null>(null);
 
-  const reportError = useCallback((e: unknown) => setError(e instanceof Error ? e.message : String(e)), []);
+  // A conflict means the screen shows older data: reload lists so the next action uses the latest version.
+  const reportError = useCallback((e: unknown) => {
+    if (e instanceof ApiError && e.status === 409) setVersion((v) => v + 1);
+    setError(e instanceof Error ? e.message : String(e));
+  }, []);
   const refresh = useCallback(() => setVersion((v) => v + 1), []);
 
   useEffect(() => {
@@ -53,7 +57,7 @@ function App() {
       try { done = localStorage.getItem('tz-adopted') === '1'; } catch { /* storage unavailable */ }
       const tz = deviceTz();
       if (!done && m.timezone === 'UTC' && tz && tz !== 'UTC') {
-        m = await api.updateMe({ timezone: tz });
+        m = await api.updateMe(m.version, { timezone: tz });
         refresh();
       }
       try { localStorage.setItem('tz-adopted', '1'); } catch { /* ignore */ }

@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'preact/hooks';
 import { TASK_TYPES, type RecurrenceRule, type SyncRun, type TaskType } from '../../src/domain/types';
-import { api } from './api';
+import { api, type Integration, type LegacyStatus } from './api';
 import { fmtDateTime, todayLocalDate, TYPE_LABEL, WEEKDAYS } from './format';
 import type { AppCtx } from './main';
 import { CourseDot } from './views';
@@ -32,11 +32,11 @@ export function CoursesView({ ctx }: { ctx: AppCtx }) {
       <ul class="plain courses">
         {ctx.courses.map((c) => (
           <li key={c.id}>
-            <input type="color" value={c.color} aria-label={`Color of ${c.name}`} onChange={(e) => act(() => api.updateCourse(c.id, { color: val(e) }))} />
-            <input value={c.name} dir="auto" aria-label="Name" onChange={(e) => act(() => api.updateCourse(c.id, { name: val(e) }))} />
-            <input value={c.code ?? ''} dir="auto" placeholder="code" aria-label="Course code" onChange={(e) => act(() => api.updateCourse(c.id, { code: val(e) || null }))} />
-            <input value={c.institution ?? ''} dir="auto" placeholder="institution" aria-label="Institution" onChange={(e) => act(() => api.updateCourse(c.id, { institution: val(e) || null }))} />
-            <button class="small" onClick={() => act(() => api.updateCourse(c.id, { archived: 1 }))}>Archive</button>
+            <input type="color" value={c.color} aria-label={`Color of ${c.name}`} onChange={(e) => act(() => api.updateCourse(c.id, c.version, { color: val(e) }))} />
+            <input value={c.name} dir="auto" aria-label="Name" onChange={(e) => act(() => api.updateCourse(c.id, c.version, { name: val(e) }))} />
+            <input value={c.code ?? ''} dir="auto" placeholder="code" aria-label="Course code" onChange={(e) => act(() => api.updateCourse(c.id, c.version, { code: val(e) || null }))} />
+            <input value={c.institution ?? ''} dir="auto" placeholder="institution" aria-label="Institution" onChange={(e) => act(() => api.updateCourse(c.id, c.version, { institution: val(e) || null }))} />
+            <button class="small" onClick={() => act(() => api.updateCourse(c.id, c.version, { archived: 1 }))}>Archive</button>
             <button class="small danger" onClick={() => { if (confirm(`Delete course “${c.name}”? Its tasks are kept without a course.`)) act(() => api.deleteCourse(c.id)); }}>Delete</button>
           </li>
         ))}
@@ -106,7 +106,7 @@ export function RecurringView({ ctx }: { ctx: AppCtx }) {
           return (
             <li key={r.id} class={r.active ? '' : 'inactive'}>
               <div class="grow"><strong>{r.title}</strong> <CourseDot color={c?.color} name={c?.name} /><div class="muted small">{describe(r)}</div></div>
-              <button class="small" onClick={() => act(() => api.updateRule(r.id, { active: !r.active }))}>{r.active ? 'Pause' : 'Resume'}</button>
+              <button class="small" onClick={() => act(() => api.updateRule(r.id, r.version, { active: !r.active }))}>{r.active ? 'Pause' : 'Resume'}</button>
               <button class="small danger" onClick={() => { if (confirm('Delete rule? Untouched future occurrences are removed; past and edited ones stay.')) act(() => api.deleteRule(r.id)); }}>Delete</button>
             </li>
           );
@@ -119,30 +119,45 @@ export function RecurringView({ ctx }: { ctx: AppCtx }) {
 export function SettingsView({ ctx }: { ctx: AppCtx }) {
   const [runs, setRuns] = useState<SyncRun[] | null>(null);
   const [tz, setTz] = useState(ctx.me?.timezone ?? '');
-  useEffect(() => { setTz(ctx.me?.timezone ?? ''); }, [ctx.me?.timezone]);
+  const [budget, setBudget] = useState(String(ctx.me?.daily_study_minutes ?? 120));
+  const [integrations, setIntegrations] = useState<Integration[] | null>(null);
+  const [feedUrl, setFeedUrl] = useState('');
+  const [feedLabel, setFeedLabel] = useState('');
+  const [legacy, setLegacy] = useState<LegacyStatus | null>(null);
+  useEffect(() => { setTz(ctx.me?.timezone ?? ''); setBudget(String(ctx.me?.daily_study_minutes ?? 120)); }, [ctx.me?.version]);
   useEffect(() => { api.syncRuns().then(setRuns).catch(ctx.reportError); }, [ctx.version]);
+  useEffect(() => { api.integrations().then(setIntegrations).catch(ctx.reportError); }, [ctx.version]);
+  useEffect(() => { if (ctx.me?.is_legacy_owner) api.legacyStatus().then(setLegacy).catch(ctx.reportError); }, [ctx.me?.is_legacy_owner, ctx.version]);
   const deviceTz = Intl.DateTimeFormat().resolvedOptions().timeZone;
   const zones: string[] = (Intl as unknown as { supportedValuesOf?: (k: string) => string[] }).supportedValuesOf?.('timeZone') ?? [];
-  const save = (b: Parameters<typeof api.updateMe>[0]) => api.updateMe(b).then((m) => { ctx.setMe(m); ctx.refresh(); }).catch(ctx.reportError);
+  const saveMe = (b: Parameters<typeof api.updateMe>[1]) => api.updateMe(ctx.me!.version, b).then((m) => { ctx.setMe(m); ctx.refresh(); }).catch(ctx.reportError);
+  const act = (fn: () => Promise<unknown>) => fn().then(ctx.refresh).catch(ctx.reportError);
   if (!ctx.me) return <p class="muted">Loading…</p>;
   return (
     <section class="settings">
       <section class="card">
         <h3>Time</h3>
-        <form class="inline-form" onSubmit={(e) => { e.preventDefault(); save({ timezone: tz }); }}>
+        <form class="inline-form" onSubmit={(e) => { e.preventDefault(); saveMe({ timezone: tz }); }}>
           <label class="stack">Timezone
             <input list="tz-list" value={tz} onInput={(e) => setTz((e.target as HTMLInputElement).value)} />
           </label>
           <datalist id="tz-list">{zones.map((z) => <option key={z} value={z} />)}</datalist>
           <button type="submit" disabled={tz === ctx.me.timezone}>Save</button>
-          {deviceTz !== ctx.me.timezone && <button type="button" onClick={() => save({ timezone: deviceTz })}>Use this device's ({deviceTz})</button>}
+          {deviceTz !== ctx.me.timezone && <button type="button" onClick={() => saveMe({ timezone: deviceTz })}>Use this device's ({deviceTz})</button>}
         </form>
         <p class="muted small">Deadlines, “today” and recurring times are calculated in this timezone on every device.</p>
         <label class="stack">Week starts on
-          <select value={ctx.me.week_start} onChange={(e) => save({ week_start: Number((e.target as HTMLSelectElement).value) })}>
+          <select value={ctx.me.week_start} onChange={(e) => saveMe({ week_start: Number((e.target as HTMLSelectElement).value) })}>
             {WEEKDAYS.map((d, i) => <option key={d} value={i}>{d}</option>)}
           </select>
         </label>
+        <form class="inline-form" onSubmit={(e) => { e.preventDefault(); saveMe({ daily_study_minutes: Number(budget) }); }}>
+          <label class="stack">Study time available per day (minutes)
+            <input type="number" min={0} max={960} step={15} value={budget} onInput={(e) => setBudget((e.target as HTMLInputElement).value)} />
+          </label>
+          <button type="submit" disabled={Number(budget) === ctx.me.daily_study_minutes}>Save</button>
+        </form>
+        <p class="muted small">“Suggested focus today” never adds up to more than this, minus what is already planned for today.</p>
       </section>
       <section class="card">
         <h3>Your data</h3>
@@ -153,10 +168,25 @@ export function SettingsView({ ctx }: { ctx: AppCtx }) {
         </div>
       </section>
       <section class="card">
-        <h3>Learning-platform connections</h3>
-        {ctx.me.sync_configured
-          ? <button onClick={() => api.syncNow().then(ctx.refresh).catch(ctx.reportError)}>Sync now</button>
-          : <p class="muted small">No platform is connected. Everything works manually; connections (e.g. Moodle calendar export) are optional and not yet available to configure here. See <code>docs/moodle-feasibility.md</code>.</p>}
+        <h3>Calendar connections (optional)</h3>
+        <p class="muted small">Connect a calendar feed (for example a learning platform's calendar export) to import deadlines. Your feed link is stored encrypted and is never shown again. Tasks you edit keep your changes.</p>
+        {!ctx.me.integrations_available && <p class="note">Not available: the server has no integration key configured.</p>}
+        {integrations && integrations.map((i) => (
+          <div key={i.id} class="integration">
+            <div class="grow"><strong>{i.label ?? 'Calendar feed'}</strong> <span class="muted small">{i.host}</span>
+              <div class="muted small">{i.last_synced_at ? `Last sync ${fmtDateTime(i.last_synced_at)}: ${i.last_status}` : 'Not synced yet'}{i.last_error ? ` · ${i.last_error}` : ''}</div>
+            </div>
+            <button class="small" onClick={() => api.syncNow().then(ctx.refresh).catch(ctx.reportError)}>Sync now</button>
+            <button class="small danger" onClick={() => { if (confirm('Disconnect this feed? Imported tasks stay; they just stop updating.')) act(() => api.deleteIntegration(i.id)); }}>Disconnect</button>
+          </div>
+        ))}
+        {ctx.me.integrations_available && integrations && integrations.length === 0 && (
+          <form class="inline-form" onSubmit={(e) => { e.preventDefault(); act(async () => { await api.createIntegration({ provider: 'ical_feed', url: feedUrl, label: feedLabel || undefined }); setFeedUrl(''); setFeedLabel(''); }); }}>
+            <input type="url" required placeholder="https://… calendar link" value={feedUrl} autocomplete="off" aria-label="Calendar feed link" onInput={(e) => setFeedUrl((e.target as HTMLInputElement).value)} />
+            <input placeholder="Label (optional)" value={feedLabel} aria-label="Feed label" onInput={(e) => setFeedLabel((e.target as HTMLInputElement).value)} />
+            <button class="primary" type="submit">Connect</button>
+          </form>
+        )}
         {runs && runs.length > 0 && (
           <div class="table-wrap">
             <table>
@@ -168,6 +198,18 @@ export function SettingsView({ ctx }: { ctx: AppCtx }) {
           </div>
         )}
       </section>
+      {ctx.me.is_legacy_owner && legacy && (
+        <section class="card">
+          <h3>Restore data from before accounts</h3>
+          {legacy.claimed
+            ? <p class="muted small">Already claimed. Nothing else to do.</p>
+            : <>
+                <p class="muted small">Rows created before multi-user support belong to no one until you claim them. Claiming is one-time and assigns them to this account only.</p>
+                <p class="small">Unclaimed: {Object.entries(legacy.unowned).filter(([, n]) => n > 0).map(([k, n]) => `${n} ${k.replace('_', ' ')}`).join(', ') || 'none'}</p>
+                <button onClick={() => { if (confirm('Claim all unowned rows for this account? This cannot be undone from the app.')) act(() => api.claimLegacy()); }}>Claim unowned data</button>
+              </>}
+        </section>
+      )}
     </section>
   );
 }

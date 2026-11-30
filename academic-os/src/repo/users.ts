@@ -1,7 +1,7 @@
 import { newId, type Db } from '../db';
 import { isValidTimeZone } from '../domain/time';
 import { asObject, defined, read, ValidationError } from '../domain/validate';
-import { NotFoundError, updateRow } from './util';
+import { ConflictError, NotFoundError, updateWhere } from './util';
 
 export interface User {
   id: string;
@@ -9,6 +9,8 @@ export interface User {
   email: string | null;
   timezone: string;
   week_start: number;
+  daily_study_minutes: number;
+  version: number;
   created_at: string;
   updated_at: string;
 }
@@ -20,34 +22,22 @@ export interface Identity {
 }
 
 /**
- * Returns the user for an authenticated identity, creating it on first sign-in.
- * Rows created before multi-user support (no owner) are assigned to the first user
- * ever created, so an existing single-user database keeps its data.
+ * Returns the user for a verified identity, creating it on first sign-in.
+ * Sign-in never touches existing rows: rows without an owner stay invisible to everyone
+ * until the explicit, one-time claim in repo/ownership.ts.
  */
 export async function resolveUser(db: Db, identity: Identity, defaultTz: string, now: string): Promise<User> {
   const find = () => db.prepare('SELECT * FROM users WHERE auth_subject = ?').bind(identity.subject).first<User>();
   const existing = await find();
   if (existing) return existing;
-  const id = newId();
   // OR IGNORE: two concurrent first requests must not fail; the loser re-reads below.
-  const r = await db.prepare(
-    `INSERT OR IGNORE INTO users (id, auth_subject, email, timezone, week_start, created_at, updated_at)
-     VALUES (?, ?, ?, ?, 1, ?, ?)`,
-  ).bind(id, identity.subject, identity.email, isValidTimeZone(defaultTz) ? defaultTz : 'UTC', now, now).run();
+  await db.prepare(
+    `INSERT OR IGNORE INTO users (id, auth_subject, email, timezone, week_start, daily_study_minutes, version, created_at, updated_at)
+     VALUES (?, ?, ?, ?, 1, 120, 1, ?, ?)`,
+  ).bind(newId(), identity.subject, identity.email, isValidTimeZone(defaultTz) ? defaultTz : 'UTC', now, now).run();
   const user = await find();
   if (!user) throw new Error('user provisioning failed');
-  if (r.meta.changes) await claimLegacyRows(db, user.id);
   return user;
-}
-
-async function claimLegacyRows(db: Db, userId: string): Promise<void> {
-  const first = await db.prepare('SELECT id FROM users ORDER BY created_at, id LIMIT 1').first<{ id: string }>();
-  if (first?.id !== userId) return;
-  await db.batch([
-    ...['courses', 'tasks', 'recurrence_rules', 'sync_runs'].map((t) =>
-      db.prepare(`UPDATE ${t} SET user_id = ? WHERE user_id IS NULL`).bind(userId)),
-    db.prepare(`UPDATE external_links SET user_id = ? WHERE user_id = ''`).bind(userId),
-  ]);
 }
 
 export async function getUser(db: Db, id: string): Promise<User> {
@@ -64,10 +54,17 @@ export function parseUserPatch(body: unknown) {
   }
   const week_start = read.int(o, 'week_start', { min: 0, max: 6 });
   if (week_start === null) throw new ValidationError('week_start', 'must not be null');
-  return defined({ timezone: timezone ?? undefined, week_start });
+  const daily_study_minutes = read.int(o, 'daily_study_minutes', { min: 0, max: 960 });
+  if (daily_study_minutes === null) throw new ValidationError('daily_study_minutes', 'must not be null');
+  return defined({ timezone: timezone ?? undefined, week_start, daily_study_minutes });
 }
 
-export async function updateUser(db: Db, id: string, patch: ReturnType<typeof parseUserPatch>, now: string): Promise<User> {
-  await updateRow(db, 'users', id, { ...patch, updated_at: now }, ['timezone', 'week_start', 'updated_at']);
+export async function updateUser(db: Db, id: string, patch: ReturnType<typeof parseUserPatch>, expectedVersion: number, now: string): Promise<User> {
+  const cur = await getUser(db, id);
+  if (cur.version !== expectedVersion) throw new ConflictError(cur);
+  const stmt = updateWhere(db, 'users', { ...patch, updated_at: now, version: expectedVersion + 1 },
+    ['timezone', 'week_start', 'daily_study_minutes', 'updated_at', 'version'], 'id = ? AND version = ?', [id, expectedVersion]);
+  const r = stmt ? await stmt.run() : { meta: { changes: 1 } };
+  if (!r.meta.changes) throw new ConflictError(await getUser(db, id));
   return getUser(db, id);
 }

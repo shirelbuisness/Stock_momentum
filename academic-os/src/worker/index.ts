@@ -1,8 +1,8 @@
 import { DEFAULT_TZ } from '../domain/time';
 import { materializeAll } from '../repo/recurrences';
-import { resolveUser, type Identity, type User } from '../repo/users';
-import { runSync } from '../sync/merge';
-import { MoodleIcalAdapter } from '../sync/moodle-ical';
+import { resolveUser, type Identity } from '../repo/users';
+import { loadKeyRing, type KeyRing } from '../sync/secrets';
+import { syncDueIntegrations } from '../sync/integrations';
 import { handleApi } from './api';
 import { verifyAccessJwt } from './auth';
 
@@ -14,45 +14,38 @@ export interface Env {
   /** Cloudflare Access: https://<team>.cloudflareaccess.com and the application AUD tag. */
   ACCESS_TEAM_DOMAIN?: string;
   ACCESS_AUD?: string;
-  /** Required. Comma-separated e-mails allowed, checked in addition to the Access policy (defence in depth). */
+  /** Required. Comma-separated e-mails allowed, checked in addition to the Access policy. */
   ALLOWED_EMAILS?: string;
-  /** Local development only (.dev.vars). Never set in production. */
+  /** Local development only (.dev.vars). Honoured on localhost only. */
   DEV_NO_AUTH?: string;
-  /**
-   * Interim single-account sync configuration (secret). It is bound to exactly one user,
-   * MOODLE_OWNER_EMAIL; other users never see or trigger it. Per-user integration
-   * credentials need encrypted per-user storage first (see README, "Multi-user").
-   */
-  MOODLE_ICAL_URL?: string;
-  MOODLE_OWNER_EMAIL?: string;
-  MOODLE_SOURCE?: string;
+  /** Secret. Base64 of 32 random bytes; seals per-user integration URLs (AES-GCM). */
+  INTEGRATION_KEY?: string;
+  /** Optional. The one identity allowed to claim pre-multi-user rows (once). */
+  LEGACY_OWNER_EMAIL?: string;
 }
 
 const DEV_IDENTITY: Identity = { subject: 'dev:local', email: 'dev@localhost' };
 
-function moodleAdapter(env: Env, user: Pick<User, 'email' | 'timezone'>) {
-  if (!env.MOODLE_ICAL_URL || !env.MOODLE_OWNER_EMAIL || !env.MOODLE_SOURCE) return null;
-  if (user.email?.toLowerCase() !== env.MOODLE_OWNER_EMAIL.trim().toLowerCase()) return null;
-  return new MoodleIcalAdapter(env.MOODLE_SOURCE, env.MOODLE_ICAL_URL, user.timezone);
-}
-
-/** Returns the verified identity, or a Response refusing the request. */
-async function authenticate(req: Request, env: Env): Promise<Identity | Response> {
+/**
+ * Returns the verified identity, or a Response refusing the request. Fails closed:
+ * a missing, malformed, unverifiable, or not-allowed token never reaches the data layer.
+ */
+export async function authenticate(req: Request, env: Env, fetchFn: typeof fetch = fetch): Promise<Identity | Response> {
   if (env.DEV_NO_AUTH === '1') {
     const host = new URL(req.url).hostname;
     if (host === 'localhost' || host === '127.0.0.1') return DEV_IDENTITY;
     return new Response('DEV_NO_AUTH is only honoured on localhost', { status: 403 });
   }
   const allowedEmails = env.ALLOWED_EMAILS?.split(',').map((s) => s.trim().toLowerCase()).filter(Boolean) ?? [];
-  // Fail closed: without an explicit allow-list, a too-broad Access policy (e.g. "any
-  // e-mail with a one-time PIN") would expose the service to anyone who can receive e-mail.
   if (!env.ACCESS_TEAM_DOMAIN || !env.ACCESS_AUD || !allowedEmails.length) {
     return new Response('server not configured: ACCESS_TEAM_DOMAIN / ACCESS_AUD / ALLOWED_EMAILS missing', { status: 503 });
   }
   const token = req.headers.get('cf-access-jwt-assertion');
   if (!token) return new Response('unauthorized', { status: 401 });
   try {
-    const id = await verifyAccessJwt(token, { teamDomain: env.ACCESS_TEAM_DOMAIN, audience: env.ACCESS_AUD, allowedEmails });
+    const id = await verifyAccessJwt(token, {
+      teamDomain: env.ACCESS_TEAM_DOMAIN, audience: env.ACCESS_AUD, allowedEmails, fetchFn,
+    });
     // Namespaced by issuer so a future second identity provider cannot collide.
     return { subject: `access:${id.sub}`, email: id.email };
   } catch {
@@ -73,21 +66,23 @@ export default {
     }
     const now = () => new Date().toISOString();
     const user = await resolveUser(env.DB, identity, env.TIMEZONE || DEFAULT_TZ, now());
-    const adapter = moodleAdapter(env, user);
+    let ring: KeyRing | null;
+    try {
+      ring = await loadKeyRing(env.INTEGRATION_KEY);
+    } catch {
+      return new Response('server misconfigured: INTEGRATION_KEY is invalid', { status: 503 });
+    }
     return handleApi({
-      db: env.DB, user, now,
-      syncNow: adapter ? () => runSync(env.DB, user.id, adapter) : undefined,
+      db: env.DB, user, now, ring, legacyOwnerEmail: env.LEGACY_OWNER_EMAIL,
     }, req);
   },
 
   async scheduled(_event: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
     ctx.waitUntil((async () => {
-      await materializeAll(env.DB, new Date().toISOString());
-      if (!env.MOODLE_OWNER_EMAIL) return;
-      const owner = await env.DB.prepare('SELECT * FROM users WHERE lower(email) = ?')
-        .bind(env.MOODLE_OWNER_EMAIL.trim().toLowerCase()).first<User>();
-      const adapter = owner ? moodleAdapter(env, owner) : null;
-      if (owner && adapter) await runSync(env.DB, owner.id, adapter);
+      const now = new Date();
+      await materializeAll(env.DB, now.toISOString());
+      const ring = await loadKeyRing(env.INTEGRATION_KEY).catch(() => null);
+      if (ring) await syncDueIntegrations(env.DB, ring, now);
     })());
   },
 } satisfies ExportedHandler<Env>;

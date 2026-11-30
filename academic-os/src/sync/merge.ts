@@ -72,7 +72,7 @@ async function syncCourses(db: Db, userId: string, source: string, courses: Exte
     map.set(c.externalId, existing ? existing.id : null); // course deleted by the user: keep tasks course-less
     const base = JSON.parse(link.remote_json) as { name: string };
     if (existing && existing.name === base.name && c.name !== base.name) {
-      stmts.push(db.prepare('UPDATE courses SET name = ?, updated_at = ? WHERE id = ?').bind(c.name, now, existing.id));
+      stmts.push(db.prepare('UPDATE courses SET name = ?, updated_at = ?, version = version + 1 WHERE id = ? AND user_id = ?').bind(c.name, now, existing.id, userId));
     }
     if (base.name !== c.name) {
       stmts.push(db.prepare('UPDATE external_links SET remote_json = ? WHERE user_id = ? AND source = ? AND external_id = ?')
@@ -156,8 +156,10 @@ export async function applySnapshot(db: Db, userId: string, snap: SourceSnapshot
       }
       if (Object.keys(set).length) {
         const cols = Object.keys(set);
-        stmts.push(db.prepare(`UPDATE tasks SET ${cols.map((c) => `${c} = ?`).join(', ')}, updated_at = ? WHERE id = ?`)
-          .bind(...cols.map((c) => set[c]), now, task.id));
+        // Bumps the version: an editor that still holds the old version gets a conflict
+        // instead of silently overwriting the imported change.
+        stmts.push(db.prepare(`UPDATE tasks SET ${cols.map((c) => `${c} = ?`).join(', ')}, updated_at = ?, version = version + 1 WHERE id = ? AND user_id = ?`)
+          .bind(...cols.map((c) => set[c]), now, task.id, userId));
         result.updated += 1;
       }
       result.conflicts += conflicts.length ? 1 : 0;

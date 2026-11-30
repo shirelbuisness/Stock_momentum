@@ -9,12 +9,14 @@ A personal academic planning system: courses, tasks, scheduled study sessions, r
 | Area | State |
 |---|---|
 | Courses (manual, any institution or none), tasks, sessions, recurrence | Working; unit, API and browser tests |
-| Per-user workspaces (`users` + owner on every row, enforced in every query) | Working; cross-user isolation tests |
+| Per-user workspaces (owner on every row, enforced in every query) | Working; cross-user isolation tests |
+| Optimistic concurrency (version on every mutable record; stale writes get 409) | Working; multi-device regression tests and a browser conflict check |
+| Per-user calendar connections (encrypted feed URL, owner-bound) | Working with tests; the Moodle calendar export itself is **not verified on real data** |
+| Legacy-data claim (explicit, owner-only, one-time, atomic) | Working; tested with a forced mid-transaction failure |
 | "Today": quick add, suggested focus, pace needed per day, missed-session recovery, course balance | Working, rule-based and transparent |
 | Export: full JSON backup, `.ics` calendar file | Working (standard downloads) |
 | Integration boundary (`SourceAdapter` → three-way merge) | Working, tested with hand-written fixtures |
-| Moodle iCal adapter | Written, **not verified on real data**, off unless configured |
-| Public sign-up, per-user integration credentials, file storage, offline/PWA, visual design | Not started (see "Before going public") |
+| Public sign-up, file storage, offline/PWA, visual design, study-availability per weekday | Not started (see "Before going public") |
 
 ## Architecture
 
@@ -33,7 +35,7 @@ test/         vitest; real migrations on node:sqlite through a D1-shaped adapter
 Key rules:
 - **Task ≠ session.** A task has an estimate. Sessions are time blocks for doing it. Remaining effort = estimate − done sessions (actual minutes if recorded), and unscheduled = remaining − future planned sessions. Completing a task skips its future planned sessions.
 - **Recurrence** creates real, individual task rows (plus a planned session when a time is set) only 21 days ahead. It never backfills the past and is idempotent through a unique `(rule, date)` index. Editing or deleting a rule regenerates or removes only occurrences you have not touched.
-- **Sync ownership.** Moodle owns title, type, deadline, link, description and course. You own status, priority, estimate, notes, sessions and files. Each Moodle-owned field gets a three-way merge: if you didn't change it, it follows Moodle; if you did, your value stays and a conflict is recorded. Items missing upstream are flagged, never deleted. Tasks you delete are never resurrected.
+- **Sync ownership.** The source (a calendar feed) owns title, type, deadline, link, description and course. You own status, priority, estimate, notes, sessions and files. Each Moodle-owned field gets a three-way merge: if you didn't change it, it follows Moodle; if you did, your value stays and a conflict is recorded. Items missing upstream are flagged, never deleted. Tasks you delete are never resurrected.
 - Times are stored as UTC instants. Recurrence and "today" use local dates in each user's own timezone, so DST is handled.
 
 ### Why Cloudflare
@@ -64,8 +66,9 @@ npm run check                           # typecheck + tests + build + deploy dry
 1. Run `npx wrangler login`, then `npx wrangler d1 create academic-os`, and put the printed id into `wrangler.jsonc`.
 2. Run `npm run db:migrate:remote`, then `npm run deploy`.
 3. In Cloudflare Zero Trust, create a self-hosted Access application for the Worker's custom domain, with a policy that allows only your e-mail. Put its AUD tag and team domain into `ACCESS_AUD` and `ACCESS_TEAM_DOMAIN` and your address into `ALLOWED_EMAILS` (Worker variables). All three are required: without them, the API returns 503. `workers_dev` is off, so the only route in is the Access-protected one.
-4. Only after the Moodle probe passes: set `MOODLE_SOURCE` and `MOODLE_OWNER_EMAIL`, then run `npx wrangler secret put MOODLE_ICAL_URL`.
-5. Backups: D1 Time Travel, plus `npx wrangler d1 export academic-os --remote --output backup.sql` whenever you want an offline copy.
+4. Create the integration key: `openssl rand -base64 32 | npx wrangler secret put INTEGRATION_KEY`. Without it, calendar connections are unavailable (nothing is stored in clear).
+5. Optional, to restore data from before accounts existed: set `LEGACY_OWNER_EMAIL` to your address, sign in, then use Settings → "Claim unowned data" once.
+6. Backups: D1 Time Travel, plus `npx wrangler d1 export academic-os --remote --output backup.sql` whenever you want an offline copy.
 
 ## Devices
 
@@ -79,14 +82,19 @@ A responsive web app: standard HTML, CSS and JS only, with no platform-specific 
 
 Files: the server has no file storage yet. Tasks hold links. Exports are plain downloads, which every browser saves to its normal download location. A web app cannot write into a device's file system in the background on any platform, so a future "download course files" feature will also be a user-started download, for example a zip per course.
 
-## Before going public (multi-user prerequisites)
+## Accounts, concurrency and integrations
 
-Already in place: an owner on every row; ownership checked in every query, including child rows through their task; per-user timezone and week start; the identity provider's `sub` as the stable key (not the e-mail); import links keyed per user.
+- **Ownership.** Every row belongs to one user. Every query filters by owner, and child rows (sessions, files) are reached only through a task that was verified as the caller's. A request without a valid identity never reaches the data layer (`authenticate` fails closed: 401/403/503).
+- **Legacy rows.** Rows created before accounts have no owner and are invisible to everyone. Signing in never assigns them. Only `LEGACY_OWNER_EMAIL` can claim them, once (a single-row claim table), in one transaction that rolls back on any failure.
+- **Concurrency.** Every mutable record carries a `version`. Updates must send the version they read. A stale update gets `409` with the current record and changes nothing; a missing version gets `428`. Side effects (for example, skipping sessions when a task is completed) are guarded by the same version check. Calendar imports bump the version, so an open editor sees the change instead of overwriting it.
+- **Integrations.** A calendar feed URL is a bearer secret. It is sealed with AES-256-GCM under `INTEGRATION_KEY`, bound to its owner and row (copying it to another user fails), never returned by the API, and never included in exports or error messages. The key id is stored for future rotation. Sources are per integration (`ical_feed:<id>`), so import identity does not depend on an institution or year.
+- **Planning.** "Suggested focus" uses ordered rules, not a score: overdue work; then deadline work by the daily amount it still needs; then undated work by priority, favouring the least-studied course. Suggestions are capped by the daily study budget minus what is already planned today.
 
-Still needed:
-1. **Sign-up and account lifecycle.** Today, access is Cloudflare Access plus `ALLOWED_EMAILS`. A public product needs its own auth provider, account deletion that removes all of a user's data (rows cascade from `users`), and data export (exists).
-2. **Per-user integration credentials.** The interim Moodle setting is a single deployment-wide secret bound to `MOODLE_OWNER_EMAIL`. Per-user calendar-export URLs or tokens must be stored encrypted (e.g. AES-GCM with a Worker-secret key), never returned to the client, and revocable.
-3. **Rate limits and quotas** per user (Workers/D1 free-tier limits are shared by all users).
-4. **Concurrent edits from two devices** are last-write-wins. Add optimistic concurrency (`updated_at` check, 409 on conflict) before real multi-device use.
-5. **`tasks.source` only allows `manual`/`moodle`** (a CHECK constraint). A second platform needs a table rebuild migration to a neutral `imported` value; the platform itself is already recorded in `external_links.source`.
+### Before going public
+
+1. **Sign-up and account deletion**, with their own identity provider. Account deletion must remove all of a user's rows (rows cascade from `users`).
+2. **Rate limits and quotas** per user; free-tier limits are shared.
+3. **Delete is not versioned.** Deleting a task that another device just edited deletes it. Acceptable for a single student; revisit for shared data.
+4. **Key rotation** for `INTEGRATION_KEY` (the schema stores `key_id`; the loader supports one key today).
+5. **Availability** is a single daily number. Per-weekday or per-date availability needs its own table and UI.
 6. **Backups**: D1 Time Travel plus the JSON export. Add a scheduled off-platform export before real data matters.

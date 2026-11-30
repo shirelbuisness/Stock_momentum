@@ -5,14 +5,14 @@ import type { RecurrenceRule } from '../domain/types';
 import { asObject, defined, read, taskType, ValidationError } from '../domain/validate';
 import { assertOwnCourse } from './courses';
 import { buildTask, insertTaskStatement } from './tasks';
-import { NotFoundError, updateStatement } from './util';
+import { ConflictError, NotFoundError, updateWhere } from './util';
 
 /** Occurrences are materialised this many days ahead; the cron job rolls the window forward. */
 export const HORIZON_DAYS = 21;
 
 const UPDATABLE = [
   'title', 'course_id', 'type', 'estimated_minutes', 'priority', 'interval', 'by_weekday', 'until_date',
-  'session_time', 'session_minutes', 'due_offset_days', 'active', 'generated_through', 'updated_at',
+  'session_time', 'session_minutes', 'due_offset_days', 'active', 'generated_through', 'updated_at', 'version',
 ] as const;
 
 export function parseRuleInput(body: unknown, partial: boolean) {
@@ -70,7 +70,7 @@ export async function createRule(db: Db, userId: string, input: RuleInput, tz: s
     interval: input.interval ?? 1, by_weekday: input.by_weekday ?? null, start_date: input.start_date!,
     until_date: input.until_date ?? null, session_time: input.session_time ?? null,
     session_minutes: input.session_minutes ?? null, due_offset_days: input.due_offset_days ?? null,
-    timezone: tz, generated_through: null, active: (input.active ?? 1) as 0 | 1, created_at: now, updated_at: now,
+    timezone: tz, generated_through: null, active: (input.active ?? 1) as 0 | 1, created_at: now, updated_at: now, version: 1,
   };
   await db.prepare(
     `INSERT INTO recurrence_rules (id, user_id, title, course_id, type, estimated_minutes, priority, freq, interval, by_weekday,
@@ -137,33 +137,37 @@ export async function materializeAll(db: Db, now: string, userId?: string): Prom
 /**
  * Removes future occurrences the user has not touched: still 'todo', task never edited,
  * and every session still planned and never edited. Touched occurrences are kept.
+ * `guard` (rule id, owner, expected version) makes it apply only together with a
+ * matching rule edit, so a stale edit cannot delete occurrences.
  */
-function deleteUntouchedFuture(db: Db, ruleId: string, fromDate: string): DbStatement {
-  return db.prepare(
-    `DELETE FROM tasks WHERE recurrence_rule_id = ? AND occurrence_date >= ? AND status = 'todo'
+function deleteUntouchedFuture(db: Db, ruleId: string, fromDate: string, guard?: { userId: string; version: number }): DbStatement {
+  const base = `DELETE FROM tasks WHERE recurrence_rule_id = ? AND occurrence_date >= ? AND status = 'todo'
        AND updated_at = created_at
        AND NOT EXISTS (SELECT 1 FROM study_sessions s WHERE s.task_id = tasks.id
-                       AND (s.status <> 'planned' OR s.updated_at <> s.created_at))`,
-  ).bind(ruleId, fromDate);
+                       AND (s.status <> 'planned' OR s.updated_at <> s.created_at))`;
+  if (!guard) return db.prepare(base).bind(ruleId, fromDate);
+  return db.prepare(`${base} AND EXISTS (SELECT 1 FROM recurrence_rules WHERE id = ? AND user_id = ? AND version = ?)`)
+    .bind(ruleId, fromDate, ruleId, guard.userId, guard.version);
 }
 
-/** Edits a rule and regenerates its untouched future occurrences from today. */
-export async function updateRule(db: Db, userId: string, id: string, patch: RuleInput, now: string): Promise<RecurrenceRule> {
+/** Edits a rule at `expectedVersion` and regenerates its untouched future occurrences from today. */
+export async function updateRule(db: Db, userId: string, id: string, patch: RuleInput, expectedVersion: number, now: string): Promise<RecurrenceRule> {
   const cur = await getRule(db, userId, id);
+  if (cur.version !== expectedVersion) throw new ConflictError(cur);
   if (patch.freq && patch.freq !== cur.freq) throw new ValidationError('freq', 'cannot change; create a new rule');
   if (patch.start_date && patch.start_date !== cur.start_date) throw new ValidationError('start_date', 'cannot change; create a new rule');
   const today = localDate(now, cur.timezone);
   const { freq: _f, start_date: _s, ...rest } = patch;
   await assertOwnCourse(db, userId, rest.course_id);
   const resetTo = addDays(today, -1);
-  // Delete + rule update in ONE transaction, so a failed edit cannot lose occurrences.
-  await db.batch([
-    deleteUntouchedFuture(db, id, today),
-    updateStatement(db, 'recurrence_rules', id, {
-      ...rest, updated_at: now,
-      generated_through: cur.generated_through && cur.generated_through > resetTo ? resetTo : cur.generated_through,
-    }, UPDATABLE)!,
-  ]);
+  const upd = updateWhere(db, 'recurrence_rules', {
+    ...rest, updated_at: now, version: expectedVersion + 1,
+    generated_through: cur.generated_through && cur.generated_through > resetTo ? resetTo : cur.generated_through,
+  }, UPDATABLE, 'id = ? AND user_id = ? AND version = ?', [id, userId, expectedVersion]);
+  if (!upd) throw new Error('nothing to update');
+  // One transaction: delete (guarded) then update (guarded). A stale edit changes nothing.
+  const results = await db.batch([deleteUntouchedFuture(db, id, today, { userId, version: expectedVersion }), upd]);
+  if (!results[results.length - 1]!.meta.changes) throw new ConflictError(await getRule(db, userId, id));
   // If this step fails, generated_through is already reset, so the next pass regenerates.
   await materializeRule(db, await getRule(db, userId, id), now);
   return getRule(db, userId, id);

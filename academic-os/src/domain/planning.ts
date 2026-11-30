@@ -20,15 +20,27 @@ export interface Suggestion {
   task_id: string;
   title: string;
   course_id: string | null;
-  /** Suggested minutes for today, rounded to 5. */
+  /** Minutes suggested for today (rounded to 5, cut to fit the remaining budget). */
   minutes: number;
-  /** Minutes per day needed to finish the unplanned remainder by the deadline. */
+  /** Minutes per day needed to finish the unplanned part by the deadline (null if undated). */
   per_day: number | null;
   days_left: number | null;
   reason: 'overdue' | 'deadline' | 'priority' | 'no_deadline';
 }
 
-const PRIORITY_WEIGHT: Record<number, number> = { 1: 2, 2: 1, 3: 0.6, 4: 0.3 };
+export interface SuggestOptions {
+  /** Study time available today, in minutes (user setting). */
+  budgetMinutes: number;
+  /** Minutes studied per course in the last 7 days; used to balance undated work. */
+  courseStudied7d?: Map<string | null, number>;
+  limit?: number;
+}
+
+export interface SuggestResult {
+  items: Suggestion[];
+  /** Budget minutes covered by the suggestions. */
+  allocated: number;
+}
 
 /** Whole local days until the due date, counting today (due today = 1). Overdue = 0. */
 export function daysLeft(dueAt: string, dueLocal: string, now: string, todayLocal: string): number {
@@ -39,37 +51,61 @@ export function daysLeft(dueAt: string, dueLocal: string, now: string, todayLoca
 const round5 = (m: number) => Math.max(5, Math.ceil(m / 5) * 5);
 
 /**
- * Ranks what to work on today. Only unscheduled effort counts: work already planned
- * in a session is handled by the calendar. Deadlines dominate; priority breaks ties
- * and lifts tasks without deadlines. Tasks without an estimate are skipped (the UI
- * flags them separately) because their size is unknown.
+ * What to study today. The rules are ordered, not weighted, so each result can be
+ * explained by one line:
+ *
+ *  1. Overdue unplanned work first (then priority, then the most remaining work).
+ *  2. Then deadline work by the daily amount it needs: unscheduled ÷ days left, largest
+ *     first (then priority, then the earlier deadline).
+ *  3. Then undated work by priority. Among equal priority, the course studied least in
+ *     the last 7 days comes first (course balance).
+ *
+ * Only unscheduled effort is considered: planned sessions are already on the calendar.
+ * Each item gets a share of today's budget: at least 25 min for a deadline, at most
+ * 120 min for overdue and 45 min for undated work. Suggestions stop when the budget is
+ * used. Tasks without an estimate are skipped (their size is unknown).
  */
-export function suggestToday(tasks: PlanTask[], now: string, todayLocal: string, limit = 5): Suggestion[] {
-  const scored: (Suggestion & { score: number })[] = [];
+export function suggestToday(tasks: PlanTask[], now: string, todayLocal: string, opts: SuggestOptions): SuggestResult {
+  type Cand = { t: PlanTask; group: 0 | 1 | 2; need: number | null; days: number | null };
+  const cands: Cand[] = [];
   for (const t of tasks) {
     if (!t.unscheduled || t.unscheduled <= 0) continue;
-    const w = PRIORITY_WEIGHT[t.priority] ?? 1;
     if (t.due_at && t.due_local) {
       const d = daysLeft(t.due_at, t.due_local, now, todayLocal);
-      if (d === 0) {
-        scored.push({ task_id: t.id, title: t.title, course_id: t.course_id, minutes: round5(Math.min(t.unscheduled, 120)),
-          per_day: t.unscheduled, days_left: 0, reason: 'overdue', score: 1e6 + t.unscheduled * w });
-        continue;
-      }
-      const perDay = t.unscheduled / d;
-      scored.push({ task_id: t.id, title: t.title, course_id: t.course_id,
-        minutes: round5(Math.min(t.unscheduled, Math.max(perDay, 25))), per_day: Math.round(perDay), days_left: d,
-        reason: 'deadline', score: perDay * w * (1 + 1 / d) });
+      if (d === 0) cands.push({ t, group: 0, need: t.unscheduled, days: 0 });
+      else cands.push({ t, group: 1, need: Math.ceil(t.unscheduled / d), days: d });
     } else {
-      scored.push({ task_id: t.id, title: t.title, course_id: t.course_id,
-        minutes: round5(Math.min(t.unscheduled, 45)), per_day: null, days_left: null,
-        reason: t.priority === 1 ? 'priority' : 'no_deadline',
-        // Undated work scores like ~1–2 min/day of deadline pressure: a deadline that needs
-        // real daily time ranks first; a far-off, nearly-planned one can be overtaken.
-        score: w });
+      cands.push({ t, group: 2, need: null, days: null });
     }
   }
-  return scored.sort((a, b) => b.score - a.score).slice(0, limit).map(({ score: _s, ...s }) => s);
+  const studied = opts.courseStudied7d ?? new Map<string | null, number>();
+  cands.sort((a, b) => {
+    if (a.group !== b.group) return a.group - b.group;
+    const pa = a.t.priority, pb = b.t.priority;
+    if (a.group === 0) return pa - pb || b.t.unscheduled! - a.t.unscheduled! || a.t.id.localeCompare(b.t.id);
+    if (a.group === 1) return b.need! - a.need! || pa - pb || (a.t.due_at! < b.t.due_at! ? -1 : 1) || a.t.id.localeCompare(b.t.id);
+    return pa - pb || (studied.get(a.t.course_id) ?? 0) - (studied.get(b.t.course_id) ?? 0) || a.t.id.localeCompare(b.t.id);
+  });
+
+  const limit = opts.limit ?? 5;
+  let left = Math.max(0, Math.floor(opts.budgetMinutes));
+  const items: Suggestion[] = [];
+  for (const c of cands) {
+    if (left < 5 || items.length >= limit) break;
+    const t = c.t;
+    const want = c.group === 0 ? Math.min(t.unscheduled!, 120)
+      : c.group === 1 ? Math.min(t.unscheduled!, Math.max(c.need!, 25))
+      : Math.min(t.unscheduled!, 45);
+    const minutes = Math.min(round5(want), left);
+    if (minutes < 5) break;
+    left -= minutes;
+    items.push({
+      task_id: t.id, title: t.title, course_id: t.course_id, minutes,
+      per_day: c.need, days_left: c.days,
+      reason: c.group === 0 ? 'overdue' : c.group === 1 ? 'deadline' : t.priority === 1 ? 'priority' : 'no_deadline',
+    });
+  }
+  return { items, allocated: Math.max(0, Math.floor(opts.budgetMinutes)) - left };
 }
 
 /**

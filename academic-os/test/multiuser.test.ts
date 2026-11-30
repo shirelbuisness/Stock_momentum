@@ -8,7 +8,7 @@ const NOW = '2026-11-30T08:00:00.000Z';
 type TestDb = ReturnType<typeof createTestDb>;
 
 async function asUser(db: TestDb, user: User) {
-  const ctx: ApiContext = { db, user, now: () => NOW };
+  const ctx: ApiContext = { db, user, now: () => NOW, ring: null };
   return async (method: string, path: string, body?: unknown) => {
     const r = await handleApi(ctx, new Request(`http://localhost${path}`, {
       method, headers: { 'content-type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body),
@@ -46,13 +46,13 @@ describe('workspace isolation (server-side)', () => {
     expect((await b('GET', '/api/overview')).body.workload.open_tasks).toBe(0);
 
     const denied = [
-      ['GET', `/api/tasks/${task.id}`], ['PATCH', `/api/tasks/${task.id}`, { title: 'pwned' }], ['DELETE', `/api/tasks/${task.id}`],
-      ['PATCH', `/api/courses/${course.id}`, { name: 'pwned' }], ['DELETE', `/api/courses/${course.id}`],
-      ['PATCH', `/api/sessions/${session.id}`, { status: 'done' }], ['DELETE', `/api/sessions/${session.id}`],
+      ['GET', `/api/tasks/${task.id}`], ['PATCH', `/api/tasks/${task.id}`, { title: 'pwned', version: 1 }], ['DELETE', `/api/tasks/${task.id}`],
+      ['PATCH', `/api/courses/${course.id}`, { name: 'pwned', version: 1 }], ['DELETE', `/api/courses/${course.id}`],
+      ['PATCH', `/api/sessions/${session.id}`, { status: 'done', version: 1 }], ['DELETE', `/api/sessions/${session.id}`],
       ['POST', `/api/tasks/${task.id}/sessions`, { start_at: '2026-12-01T10:00:00Z', minutes: 30 }],
       ['POST', `/api/tasks/${task.id}/split`, { first_start: '2026-12-01T10:00:00Z' }],
       ['POST', `/api/tasks/${task.id}/files`, { name: 'x', url: 'https://example.org' }], ['DELETE', `/api/files/${file.id}`],
-      ['PATCH', `/api/recurrences/${rule.id}`, { title: 'pwned' }], ['DELETE', `/api/recurrences/${rule.id}`],
+      ['PATCH', `/api/recurrences/${rule.id}`, { title: 'pwned', version: 1 }], ['DELETE', `/api/recurrences/${rule.id}`],
     ] as const;
     for (const [m, p, body] of denied) expect((await b(m, p, body)).status, `${m} ${p}`).toBe(404);
 
@@ -86,13 +86,15 @@ describe('workspace isolation (server-side)', () => {
   });
 
   it('user settings: timezone is validated and used for the overview', async () => {
-    expect((await a('PATCH', '/api/me', { timezone: 'Mars/Olympus' })).status).toBe(400);
-    expect((await a('PATCH', '/api/me', { timezone: 'Asia/Tokyo', week_start: 0 })).body).toMatchObject({ timezone: 'Asia/Tokyo', week_start: 0 });
+    const v = (await a('GET', '/api/me')).body.version;
+    expect((await a('PATCH', '/api/me', { timezone: 'Mars/Olympus', version: v })).status).toBe(400);
+    expect((await a('PATCH', '/api/me', { timezone: 'Asia/Tokyo', week_start: 0, version: v })).body)
+      .toMatchObject({ timezone: 'Asia/Tokyo', week_start: 0, version: v + 1 });
   });
 });
 
-describe('upgrading a single-user database (migration 0002)', () => {
-  it('keeps existing data and assigns it to the first user only', async () => {
+describe('upgrading a single-user database (migrations 0002 and 0003)', () => {
+  it('sign-in never assigns legacy rows: they stay invisible until the explicit claim', async () => {
     const files = migrationFiles();
     const db = createTestDb(files[0]);
     db.raw.exec(`INSERT INTO courses (id, name, color, created_at, updated_at) VALUES ('c1', 'Old course', '#123456', 't', 't');
@@ -101,16 +103,16 @@ describe('upgrading a single-user database (migration 0002)', () => {
       INSERT INTO external_links (source, external_id, entity_type, entity_id, remote_json, first_seen_at, last_seen_at)
         VALUES ('moodle:x', 'item:1', 'task', 't1', '{}', 't', 't');`);
     for (const f of files.slice(1)) applyMigration(db.raw, f);
-
-    const first = await resolveUser(db, { subject: 'access:first', email: null }, 'UTC', NOW);
-    const second = await resolveUser(db, { subject: 'access:second', email: null }, 'UTC', NOW);
-    const owners = (sql: string) => db.raw.prepare(sql).all().map((r) => (r as { user_id: string }).user_id);
-    expect(owners('SELECT user_id FROM courses')).toEqual([first.id]);
-    expect(owners('SELECT user_id FROM tasks')).toEqual([first.id]);
-    expect(owners('SELECT user_id FROM external_links')).toEqual([first.id]);
-    expect(db.raw.prepare('SELECT COUNT(*) n FROM study_sessions').get()).toEqual({ n: 1 }); // cascade did not fire
+    const first = await resolveUser(db, { subject: 'access:first', email: 'first@example.org' }, 'UTC', NOW);
+    const second = await resolveUser(db, { subject: 'access:second', email: 'second@example.org' }, 'UTC', NOW);
+    const owners = (sql: string) => db.raw.prepare(sql).all().map((r) => (r as { user_id: string | null }).user_id);
+    expect(owners('SELECT user_id FROM courses')).toEqual([null]);
+    expect(owners('SELECT user_id FROM tasks')).toEqual([null]);
+    expect(owners('SELECT user_id FROM external_links')).toEqual(['']);
     expect(second.id).not.toBe(first.id);
-    // Resolving the same identity again returns the same user (no duplicate).
-    expect((await resolveUser(db, { subject: 'access:first', email: null }, 'UTC', NOW)).id).toBe(first.id);
+    expect((await resolveUser(db, { subject: 'access:first', email: 'first@example.org' }, 'UTC', NOW)).id).toBe(first.id);
+    // Invisible to every user (ownership filter), including the first signed-in one.
+    const ctx = { db, user: first, now: () => NOW, ring: null };
+    expect(await (await handleApi(ctx, new Request('http://x/api/tasks?status=all'))).json()).toEqual([]);
   });
 });

@@ -2,46 +2,88 @@ import { describe, expect, it } from 'vitest';
 import { courseBalance, requiredDailyPace, suggestToday, type PlanTask } from '../src/domain/planning';
 import { icsFold, icsText } from '../src/repo/export';
 
+// Today is Mon 30 Nov 2026. Deadlines are local dates; "2 days left" for due Dec 1.
 const NOW = '2026-11-30T08:00:00.000Z';
 const TODAY = '2026-11-30';
 const t = (o: Partial<PlanTask> & { id: string }): PlanTask => ({
   title: o.id, course_id: null, priority: 2, due_at: null, due_local: null, remaining: 60, unscheduled: 60, ...o,
 });
+const due = (local: string, time = '20:00') => ({ due_at: `${local}T${time}:00Z`, due_local: local });
 
-describe('suggestToday', () => {
-  it('puts overdue first, then the highest needed pace; skips fully planned or unestimated work', () => {
-    const s = suggestToday([
-      t({ id: 'later', due_at: '2026-12-10T20:00:00Z', due_local: '2026-12-10', unscheduled: 300 }), // 11 days → ~27/day
-      t({ id: 'soon', due_at: '2026-12-01T20:00:00Z', due_local: '2026-12-01', unscheduled: 120 }),  // 2 days → 60/day
-      t({ id: 'late', due_at: '2026-11-29T20:00:00Z', due_local: '2026-11-29', unscheduled: 30 }),
-      t({ id: 'planned', due_at: '2026-12-01T20:00:00Z', due_local: '2026-12-01', unscheduled: 0 }),
-      t({ id: 'unknown', remaining: null, unscheduled: null }),
-      t({ id: 'free' }),
-    ], NOW, TODAY);
-    expect(s.map((x) => x.task_id)).toEqual(['late', 'soon', 'later', 'free']);
-    expect(s[0]).toMatchObject({ reason: 'overdue', minutes: 30, days_left: 0 });
-    expect(s[1]).toMatchObject({ reason: 'deadline', per_day: 60, days_left: 2, minutes: 60 });
-    expect(s[2]).toMatchObject({ per_day: 27, minutes: 30 }); // per-day rounded up to 5, at least 25
+describe('suggestToday: ordered rules, capped by the daily budget', () => {
+  it('ranks overdue, then deadline work by daily need, then undated work; minutes follow each rule', () => {
+    const r = suggestToday([
+      t({ id: 'late', ...due('2026-11-29'), unscheduled: 30 }),     // overdue
+      t({ id: 'soon', ...due('2026-12-01'), unscheduled: 120 }),    // 2 days left → needs 60/day
+      t({ id: 'later', ...due('2026-12-10'), unscheduled: 300 }),   // 11 days left → needs 28/day
+      t({ id: 'undated', unscheduled: 60 }),
+    ], NOW, TODAY, { budgetMinutes: 1000 });
+    expect(r.items.map((x) => x.task_id)).toEqual(['late', 'soon', 'later', 'undated']);
+    expect(r.items.map((x) => x.minutes)).toEqual([30, 60, 30, 45]);
+    expect(r.items.map((x) => x.reason)).toEqual(['overdue', 'deadline', 'deadline', 'no_deadline']);
+    expect(r.items[1]).toMatchObject({ per_day: 60, days_left: 2 });
+    expect(r.allocated).toBe(165);
   });
-  it('a deadline needing real daily time outranks undated work; priority orders undated work', () => {
-    const s = suggestToday([
-      t({ id: 'p4', priority: 4 }), t({ id: 'p1', priority: 1 }),
-      t({ id: 'due', due_at: '2026-12-20T20:00:00Z', due_local: '2026-12-20', unscheduled: 200 }),
-    ], NOW, TODAY);
-    expect(s.map((x) => x.task_id)).toEqual(['due', 'p1', 'p4']);
-    expect(s[1]!.reason).toBe('priority');
-    // A tiny need (10 min over ~3 weeks) is overtaken by an urgent undated task.
-    const small = suggestToday([t({ id: 'p1', priority: 1 }),
-      t({ id: 'tiny', due_at: '2026-12-20T20:00:00Z', due_local: '2026-12-20', unscheduled: 10 })], NOW, TODAY);
-    expect(small.map((x) => x.task_id)).toEqual(['p1', 'tiny']);
+
+  it('a student with 60 minutes available gets the overdue item, then the rest of the budget', () => {
+    const r = suggestToday([
+      t({ id: 'late', ...due('2026-11-29'), unscheduled: 30 }),
+      t({ id: 'soon', ...due('2026-12-01'), unscheduled: 120 }),
+    ], NOW, TODAY, { budgetMinutes: 60 });
+    expect(r.items).toEqual([expect.objectContaining({ task_id: 'late', minutes: 30 }), expect.objectContaining({ task_id: 'soon', minutes: 30 })]);
+    expect(r.allocated).toBe(60);
+  });
+
+  it('never suggests more than the budget; zero or sub-5-minute budget suggests nothing', () => {
+    const tasks = [t({ id: 'a', unscheduled: 200 })];
+    expect(suggestToday(tasks, NOW, TODAY, { budgetMinutes: 0 })).toEqual({ items: [], allocated: 0 });
+    expect(suggestToday(tasks, NOW, TODAY, { budgetMinutes: 3 }).items).toEqual([]);
+    const r = suggestToday(tasks, NOW, TODAY, { budgetMinutes: 20 });
+    expect(r.items.map((x) => x.minutes)).toEqual([20]);
+    expect(r.allocated).toBe(20);
+  });
+
+  it('deadline work ranks by the daily amount it needs, not by how soon it is due', () => {
+    // X: due in 2 days but only 20 min left → 10/day. Y: due in 21 days, 400 min → 20/day.
+    const r = suggestToday([
+      t({ id: 'X', ...due('2026-12-02'), unscheduled: 20 }),
+      t({ id: 'Y', ...due('2026-12-20'), unscheduled: 400 }),
+    ], NOW, TODAY, { budgetMinutes: 1000 });
+    expect(r.items.map((x) => x.task_id)).toEqual(['Y', 'X']);
+    expect(r.items[0]).toMatchObject({ per_day: 20, minutes: 25 });
+  });
+
+  it('priority beats course balance; among equal priority the least-studied course comes first', () => {
+    const tasks = [
+      t({ id: 'A', course_id: 'math', priority: 2 }),
+      t({ id: 'B', course_id: 'bio', priority: 2 }),
+      t({ id: 'C', course_id: 'math', priority: 1 }),
+    ];
+    const studied = new Map<string | null, number>([['math', 90], ['bio', 0]]);
+    expect(suggestToday(tasks, NOW, TODAY, { budgetMinutes: 1000, courseStudied7d: studied }).items.map((x) => x.task_id))
+      .toEqual(['C', 'B', 'A']);
+  });
+
+  it('skips planned-only work and tasks without an estimate; is order-independent; respects limit', () => {
+    const tasks = [
+      t({ id: 'planned', unscheduled: 0 }),
+      t({ id: 'unknown', remaining: null, unscheduled: null }),
+      t({ id: 'p1', priority: 1 }), t({ id: 'p2' }), t({ id: 'p3' }), t({ id: 'p4' }), t({ id: 'p5' }), t({ id: 'p6' }),
+    ];
+    const a = suggestToday(tasks, NOW, TODAY, { budgetMinutes: 1000 });
+    const b = suggestToday([...tasks].reverse(), NOW, TODAY, { budgetMinutes: 1000 });
+    expect(a).toEqual(b);
+    expect(a.items).toHaveLength(5);
+    expect(a.items[0]!.task_id).toBe('p1');
+    expect(a.items.some((x) => x.task_id === 'planned' || x.task_id === 'unknown')).toBe(false);
   });
 });
 
 it('requiredDailyPace: remaining / days left, overdue counted fully today', () => {
   expect(requiredDailyPace([
-    t({ id: 'a', due_at: '2026-12-01T20:00:00Z', due_local: '2026-12-01', remaining: 120 }), // 2 days → 60
-    t({ id: 'b', due_at: '2026-11-29T20:00:00Z', due_local: '2026-11-29', remaining: 45 }),  // overdue → 45
-    t({ id: 'c', remaining: 600 }),                                                         // no deadline → 0
+    t({ id: 'a', ...due('2026-12-01'), remaining: 120 }), // 2 days → 60
+    t({ id: 'b', ...due('2026-11-29'), remaining: 45 }),  // overdue → 45
+    t({ id: 'c', remaining: 600 }),                       // no deadline → 0
   ], NOW, TODAY)).toBe(105);
 });
 
@@ -61,7 +103,7 @@ it('courseBalance flags a course with open work and no study either side of toda
 
 it('iCalendar text is escaped and folded at 75 octets without splitting characters', () => {
   expect(icsText('a,b;c\\d\ne')).toBe('a\\,b\;c\\\\d\\ne');
-  const line = `SUMMARY:${'קורס '.repeat(30)}`; // 2-byte Hebrew letters
+  const line = `SUMMARY:${'קורס '.repeat(30)}`;
   const folded = icsFold(line).split('\r\n ');
   expect(folded.every((p) => new TextEncoder().encode(p).length <= 75)).toBe(true);
   expect(folded.join('')).toBe(line);

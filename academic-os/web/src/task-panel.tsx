@@ -29,7 +29,8 @@ export function TaskPanel({ ctx, id, onClose, onCreated }: { ctx: AppCtx; id: st
   useEffect(() => {
     const opener = document.activeElement as HTMLElement | null;
     const panel = panelRef.current;
-    (panel?.querySelector<HTMLElement>('input, select, textarea, button') ?? panel)?.focus();
+    // Initial focus goes to the first field of the form (not the header's Close button).
+    (panel?.querySelector<HTMLElement>('form input, form select, form textarea') ?? panel)?.focus();
     const k = (e: KeyboardEvent) => {
       if (e.key === 'Escape') { onClose(); return; }
       if (e.key !== 'Tab' || !panel) return;
@@ -44,7 +45,11 @@ export function TaskPanel({ ctx, id, onClose, onCreated }: { ctx: AppCtx; id: st
     addEventListener('keydown', k);
     const prevOverflow = document.body.style.overflow;
     document.body.style.overflow = 'hidden'; // no background scrolling behind the dialog on touch devices
-    return () => { removeEventListener('keydown', k); document.body.style.overflow = prevOverflow; opener?.focus?.(); };
+    return () => {
+      removeEventListener('keydown', k);
+      document.body.style.overflow = prevOverflow;
+      if (opener?.isConnected) opener.focus();
+    };
   }, []);
 
   const set = <K extends keyof Form>(k: K) => (e: Event) =>
@@ -66,7 +71,7 @@ export function TaskPanel({ ctx, id, onClose, onCreated }: { ctx: AppCtx; id: st
         due_at: fromLocalInput(form.due_at), priority: form.priority, url: form.url || null, notes: form.notes || null,
       };
       if (isNew) { const t = await api.createTask(body); ctx.refresh(); onCreated(t.id); }
-      else { await api.updateTask(id, body); await load(); ctx.refresh(); }
+      else { await api.updateTask(id, detail!.task.version, body); await load(); ctx.refresh(); }
     });
   };
 
@@ -107,7 +112,7 @@ export function TaskPanel({ ctx, id, onClose, onCreated }: { ctx: AppCtx; id: st
             <button class="primary" type="submit" disabled={busy}>{isNew ? 'Create' : 'Save'}</button>
             {t && (
               <>
-                <button type="button" disabled={busy} onClick={() => run(async () => { await api.updateTask(id, { status: t.status === 'done' ? 'todo' : 'done' }); await load(); ctx.refresh(); })}>
+                <button type="button" disabled={busy} onClick={() => run(async () => { await api.updateTask(id, t.version, { status: t.status === 'done' ? 'todo' : 'done' }); await load(); ctx.refresh(); })}>
                   {t.status === 'done' ? 'Reopen' : 'Mark complete'}
                 </button>
                 {t.url && <a class="button" href={t.url} target="_blank" rel="noopener noreferrer">Open link ↗</a>}
@@ -147,17 +152,17 @@ function Sessions({ ctx, detail, reload, run }: { ctx: AppCtx; detail: TaskDetai
         {detail.sessions.map((s) => (
           <li key={s.id} class={s.status}>
             <input type="datetime-local" value={toLocalInput(s.start_at)} aria-label="Start"
-              onChange={(e) => { const v = fromLocalInput((e.target as HTMLInputElement).value); if (v) run(async () => { await api.updateSession(s.id, { start_at: v }); await after(); }); }} />
+              onChange={(e) => { const v = fromLocalInput((e.target as HTMLInputElement).value); if (v) run(async () => { await api.updateSession(s.id, s.version, { start_at: v }); await after(); }); }} />
             <input type="number" min={5} step={5} class="narrow" aria-label="Minutes" value={Math.round((Date.parse(s.end_at) - Date.parse(s.start_at)) / 60000)}
-              onChange={(e) => run(async () => { await api.updateSession(s.id, { minutes: Number((e.target as HTMLInputElement).value) }); await after(); })} />
+              onChange={(e) => run(async () => { await api.updateSession(s.id, s.version, { minutes: Number((e.target as HTMLInputElement).value) }); await after(); })} />
             <span class="muted small">min · {s.status}{s.actual_minutes !== null ? ` (${s.actual_minutes}m actual)` : ''}</span>
             {s.status !== 'done' && <button class="small" onClick={() => {
               const a = prompt('Actual minutes spent (leave empty to use the planned length)');
               if (a === null) return;
-              run(async () => { await api.updateSession(s.id, { status: 'done', actual_minutes: a ? Number(a) : null }); await after(); });
+              run(async () => { await api.updateSession(s.id, s.version, { status: 'done', actual_minutes: a ? Number(a) : null }); await after(); });
             }}>Done</button>}
-            {s.status === 'planned' && <button class="small" onClick={() => run(async () => { await api.updateSession(s.id, { status: 'skipped' }); await after(); })}>Skip</button>}
-            {s.status !== 'planned' && <button class="small" onClick={() => run(async () => { await api.updateSession(s.id, { status: 'planned', actual_minutes: null }); await after(); })}>Undo</button>}
+            {s.status === 'planned' && <button class="small" onClick={() => run(async () => { await api.updateSession(s.id, s.version, { status: 'skipped' }); await after(); })}>Skip</button>}
+            {s.status !== 'planned' && <button class="small" onClick={() => run(async () => { await api.updateSession(s.id, s.version, { status: 'planned', actual_minutes: null }); await after(); })}>Undo</button>}
             <button class="small danger" onClick={() => run(async () => { await api.deleteSession(s.id); await after(); })}>✕</button>
           </li>
         ))}

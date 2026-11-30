@@ -28,13 +28,13 @@ describe('tasks and sessions', () => {
     const past = await createSession(db, uid, t.id, { start_at: '2026-11-29T08:00:00.000Z', minutes: 60 }, NOW);
     const future = await createSession(db, uid, t.id, { start_at: '2026-12-02T08:00:00.000Z', minutes: 60 }, NOW);
 
-    const done = await updateTask(db, uid, t.id, { status: 'done' }, NOW);
+    const done = await updateTask(db, uid, t.id, { status: 'done' }, 1, NOW);
     expect(done.completed_at).toBe(NOW);
     const d = await getTaskDetail(db, uid, t.id, NOW);
     expect(d.sessions.find((s) => s.id === future.id)!.status).toBe('skipped');
     expect(d.sessions.find((s) => s.id === past.id)!.status).toBe('planned');
 
-    const reopened = await updateTask(db, uid, t.id, { status: 'todo' }, NOW);
+    const reopened = await updateTask(db, uid, t.id, { status: 'todo' }, 2, NOW);
     expect(reopened.completed_at).toBeNull();
   });
 
@@ -49,9 +49,9 @@ describe('tasks and sessions', () => {
   it('rescheduling keeps the session length; deleting a task cascades its sessions', async () => {
     const t = await createTask(db, uid, { title: 'Review statistics', type: 'revision', estimated_minutes: 60 }, NOW);
     const s = await createSession(db, uid, t.id, { start_at: '2026-12-01T16:00:00.000Z', minutes: 45 }, NOW);
-    const moved = await updateSession(db, uid, s.id, { start_at: '2026-12-03T10:00:00.000Z' }, NOW);
+    const moved = await updateSession(db, uid, s.id, { start_at: '2026-12-03T10:00:00.000Z' }, 1, NOW);
     expect(moved.end_at).toBe('2026-12-03T10:45:00.000Z');
-    await expect(updateSession(db, uid, s.id, { end_at: '2026-12-03T09:00:00.000Z' }, NOW)).rejects.toBeInstanceOf(ValidationError);
+    await expect(updateSession(db, uid, s.id, { end_at: '2026-12-03T09:00:00.000Z' }, 2, NOW)).rejects.toBeInstanceOf(ValidationError);
     await db.prepare('DELETE FROM tasks WHERE id = ?').bind(t.id).run();
     expect(await count('SELECT COUNT(*) n FROM study_sessions')).toBe(0);
   });
@@ -73,7 +73,7 @@ describe('tasks and sessions', () => {
     await createSession(db, uid, soon.id, { start_at: '2026-12-01T16:00:00.000Z', minutes: 30 }, NOW);
     await createTask(db, uid, { title: 'no deadline', type: 'reading' }, NOW);
     await createTask(db, uid, { title: 'tonight', type: 'other', due_at: '2026-11-30T21:00:00.000Z', estimated_minutes: 30 }, NOW);
-    const o = await getOverview(db, uid, NOW, TZ);
+    const o = await getOverview(db, uid, NOW, TZ, 120);
     expect(o.buckets.overdue.map((t) => t.title)).toEqual(['overdue']);
     expect(o.buckets.today.map((t) => t.title)).toEqual(['tonight']);
     expect(o.buckets.week.map((t) => t.title)).toEqual(['quiz']);
@@ -117,9 +117,9 @@ describe('recurrence materialisation', () => {
   it('editing a rule regenerates untouched future occurrences and keeps edited ones', async () => {
     const r = await createRule(db, uid, rule, TZ, NOW);
     const edited = await db.prepare(`SELECT id FROM tasks WHERE occurrence_date = '2026-12-08'`).first<{ id: string }>();
-    await updateTask(db, uid, edited!.id, { notes: 'chapter 4' }, '2026-11-30T09:00:00.000Z');
+    await updateTask(db, uid, edited!.id, { notes: 'chapter 4' }, 1, '2026-11-30T09:00:00.000Z');
 
-    await updateRule(db, uid, r.id, { title: 'Study biology (lab)', session_time: '19:00' }, '2026-11-30T09:30:00.000Z');
+    await updateRule(db, uid, r.id, { title: 'Study biology (lab)', session_time: '19:00' }, 1, '2026-11-30T09:30:00.000Z');
     const rows = (await db.prepare('SELECT title, occurrence_date FROM tasks ORDER BY occurrence_date').all<{ title: string; occurrence_date: string }>()).results;
     expect(rows).toHaveLength(6);
     expect(rows.find((x) => x.occurrence_date === '2026-12-08')!.title).toBe('Study biology');
@@ -127,7 +127,7 @@ describe('recurrence materialisation', () => {
 
     // Regression: a rule edit that fails validation must not delete any occurrence.
     const before = await count('SELECT COUNT(*) n FROM tasks');
-    await expect(updateRule(db, uid, r.id, { course_id: 'no-such-course' }, '2026-11-30T09:45:00.000Z')).rejects.toBeInstanceOf(ValidationError);
+    await expect(updateRule(db, uid, r.id, { course_id: 'no-such-course' }, 2, '2026-11-30T09:45:00.000Z')).rejects.toBeInstanceOf(ValidationError);
     expect(await count('SELECT COUNT(*) n FROM tasks')).toBe(before);
     expect((await db.prepare('SELECT generated_through g FROM recurrence_rules').first<{ g: string }>())!.g).toBe('2026-12-21');
 

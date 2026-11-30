@@ -12,7 +12,7 @@ class Stmt implements DbStatement {
   async all<T>() { return { results: this.prep().all(...this.params()) as T[] }; }
   async first<T>() { return (this.prep().get(...this.params()) as T | undefined) ?? null; }
   async run() { return { meta: { changes: Number(this.prep().run(...this.params()).changes) } }; }
-  runSync() { this.prep().run(...this.params()); }
+  runSync() { return { meta: { changes: Number(this.prep().run(...this.params()).changes) } }; }
 }
 
 const MIGRATIONS = join(import.meta.dirname, '..', 'migrations');
@@ -31,15 +31,16 @@ export function createTestDb(upTo?: string): Db & { raw: DatabaseSync } {
     raw,
     prepare: (sql: string) => new Stmt(raw, sql),
     async batch(stmts: DbStatement[]) {
+      // Same contract as D1: one transaction, per-statement results in order.
       raw.exec('BEGIN');
       try {
-        for (const s of stmts) (s as Stmt).runSync();
+        const out = stmts.map((s) => (s as Stmt).runSync());
         raw.exec('COMMIT');
+        return out;
       } catch (e) {
         raw.exec('ROLLBACK');
         throw e;
       }
-      return [];
     },
   };
 }

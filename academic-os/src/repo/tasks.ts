@@ -3,7 +3,7 @@ import { asObject, defined, read, taskStatus, taskType, ValidationError } from '
 import type { StudySession, Task, TaskFile, TaskStatus, TaskType } from '../domain/types';
 import { taskProgress, type TaskProgress } from '../domain/workload';
 import { assertOwnCourse } from './courses';
-import { NotFoundError, updateStatement } from './util';
+import { ConflictError, NotFoundError, updateWhere } from './util';
 
 const UPDATABLE = [
   'title', 'description', 'course_id', 'type', 'estimated_minutes', 'due_at', 'priority',
@@ -71,6 +71,7 @@ export function buildTask(input: NewTask, now: string, id = newId()): Task {
     occurrence_date: input.occurrence_date ?? null,
     created_at: now,
     updated_at: now,
+    version: 1,
   };
 }
 
@@ -101,28 +102,35 @@ export async function getTask(db: Db, userId: string, id: string): Promise<Task>
 }
 
 /**
- * Applies a user edit. Completing a task records completed_at and skips its future
- * planned sessions (so they stop occupying the calendar); reopening clears completed_at.
+ * Applies a user edit if the task is still at `expectedVersion`; otherwise throws
+ * ConflictError with the current task. Completing a task skips its future planned
+ * sessions; reopening clears completed_at. Everything runs in one transaction, and the
+ * session change is guarded by the same version check, so a stale write changes nothing.
  */
-export async function updateTask(db: Db, userId: string, id: string, patch: TaskInput, now: string): Promise<Task> {
+export async function updateTask(db: Db, userId: string, id: string, patch: TaskInput, expectedVersion: number, now: string): Promise<Task> {
   const current = await getTask(db, userId, id);
+  if (current.version !== expectedVersion) throw new ConflictError(current);
   if (patch.course_id !== undefined) await assertOwnCourse(db, userId, patch.course_id);
-  const fields: Record<string, unknown> = { ...patch, updated_at: now };
+  const fields: Record<string, unknown> = { ...patch, updated_at: now, version: expectedVersion + 1 };
   const stmts = [];
   if (patch.status && patch.status !== current.status) {
     const closing = patch.status === 'done' || patch.status === 'cancelled';
     fields.completed_at = patch.status === 'done' ? now : null;
     if (closing) {
+      // Runs first and checks the version the task still has at this point (the task
+      // update below has not happened yet), so it only applies together with the edit.
       stmts.push(db.prepare(
-        `UPDATE study_sessions SET status = 'skipped', updated_at = ?
-         WHERE task_id = ? AND status = 'planned' AND start_at > ?`,
-      ).bind(now, id, now));
+        `UPDATE study_sessions SET status = 'skipped', updated_at = ?, version = version + 1
+         WHERE task_id = ? AND status = 'planned' AND start_at > ?
+           AND EXISTS (SELECT 1 FROM tasks WHERE id = ? AND user_id = ? AND version = ?)`,
+      ).bind(now, id, now, id, userId, expectedVersion));
     }
   }
-  // One transaction: the task edit and the session side effect succeed or fail together.
-  const upd = updateStatement(db, 'tasks', id, fields, UPDATABLE);
-  if (upd) stmts.unshift(upd);
-  if (stmts.length) await db.batch(stmts);
+  const upd = updateWhere(db, 'tasks', fields, [...UPDATABLE, 'version'], 'id = ? AND user_id = ? AND version = ?', [id, userId, expectedVersion]);
+  if (!upd) throw new Error('nothing to update');
+  stmts.push(upd);
+  const results = await db.batch(stmts);
+  if (!results[results.length - 1]!.meta.changes) throw new ConflictError(await getTask(db, userId, id));
   return getTask(db, userId, id);
 }
 
