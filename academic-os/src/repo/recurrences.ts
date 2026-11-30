@@ -4,7 +4,7 @@ import { addDays, addMinutes, endOfLocalDay, localDate, zonedToUtc } from '../do
 import type { RecurrenceRule } from '../domain/types';
 import { asObject, defined, read, taskType, ValidationError } from '../domain/validate';
 import { buildTask, insertTaskStatement } from './tasks';
-import { NotFoundError, updateRow } from './util';
+import { NotFoundError, updateStatement } from './util';
 
 /** Occurrences are materialised this many days ahead; the cron job rolls the window forward. */
 export const HORIZON_DAYS = 21;
@@ -150,12 +150,22 @@ export async function updateRule(db: Db, id: string, patch: RuleInput, now: stri
   if (patch.start_date && patch.start_date !== cur.start_date) throw new ValidationError('start_date', 'cannot change; create a new rule');
   const today = localDate(now, cur.timezone);
   const { freq: _f, start_date: _s, ...rest } = patch;
+  if (rest.course_id) {
+    const c = await db.prepare('SELECT id FROM courses WHERE id = ?').bind(rest.course_id).first();
+    if (!c) throw new ValidationError('course_id', 'unknown course');
+  }
   const resetTo = addDays(today, -1);
-  await db.batch([deleteUntouchedFuture(db, id, today)]);
-  await updateRow(db, 'recurrence_rules', id, {
-    ...rest, updated_at: now,
-    generated_through: cur.generated_through && cur.generated_through > resetTo ? resetTo : cur.generated_through,
-  }, UPDATABLE);
+  // Delete + rule update in ONE transaction. Before this, a failing update (e.g. a bad
+  // course_id) left the future occurrences deleted while generated_through still pointed
+  // past them, so those days were never regenerated.
+  await db.batch([
+    deleteUntouchedFuture(db, id, today),
+    updateStatement(db, 'recurrence_rules', id, {
+      ...rest, updated_at: now,
+      generated_through: cur.generated_through && cur.generated_through > resetTo ? resetTo : cur.generated_through,
+    }, UPDATABLE)!,
+  ]);
+  // If this step fails, generated_through is already reset, so the next pass regenerates.
   const updated = await getRule(db, id);
   await materializeRule(db, updated, now);
   return getRule(db, id);

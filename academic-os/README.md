@@ -60,7 +60,7 @@ npm run check                           # typecheck + tests + build + deploy dry
 
 1. Run `npx wrangler login`, then `npx wrangler d1 create academic-os`, and put the printed id into `wrangler.jsonc`.
 2. Run `npm run db:migrate:remote`, then `npm run deploy`.
-3. In Cloudflare Zero Trust, create a self-hosted Access application for the Worker's custom domain, with a policy that allows only your e-mail. Put its AUD tag and team domain into `ACCESS_AUD` and `ACCESS_TEAM_DOMAIN` (Worker variables), and optionally set `ALLOWED_EMAILS`. Without these, the API returns 503. `workers_dev` is off, so the only route in is the Access-protected one.
+3. In Cloudflare Zero Trust, create a self-hosted Access application for the Worker's custom domain, with a policy that allows only your e-mail. Put its AUD tag and team domain into `ACCESS_AUD` and `ACCESS_TEAM_DOMAIN` and your address into `ALLOWED_EMAILS` (Worker variables). All three are required: without them, the API returns 503. `workers_dev` is off, so the only route in is the Access-protected one.
 4. Only after the Moodle probe passes: run `npx wrangler secret put MOODLE_ICAL_URL`.
 5. Backups: D1 Time Travel, plus `npx wrangler d1 export academic-os --remote --output backup.sql` whenever you want an offline copy.
 

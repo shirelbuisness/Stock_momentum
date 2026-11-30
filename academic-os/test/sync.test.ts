@@ -4,7 +4,25 @@ import { parseIcs } from '../src/sync/ical';
 import { applySnapshot, runSync } from '../src/sync/merge';
 import { MoodleIcalAdapter, eventToItem } from '../src/sync/moodle-ical';
 import type { ExternalItem, SourceSnapshot } from '../src/sync/types';
+import type { Db, DbStatement } from '../src/db';
 import { createTestDb } from './sqlite-d1';
+
+/** Wraps a Db and counts round trips (each query or batch) and statements inside batches. */
+function counting(inner: Db) {
+  const c = { roundTrips: 0, batchStatements: 0 };
+  const wrap = (st: DbStatement): DbStatement => ({
+    bind: (...v) => wrap(st.bind(...v)),
+    all: () => { c.roundTrips++; return st.all(); },
+    first: () => { c.roundTrips++; return st.first(); },
+    run: () => { c.roundTrips++; return st.run(); },
+    _inner: st,
+  } as DbStatement);
+  const db: Db = {
+    prepare: (sql) => wrap(inner.prepare(sql)),
+    batch: (stmts) => { c.roundTrips++; c.batchStatements += stmts.length; return inner.batch(stmts.map((x) => (x as any)._inner)); },
+  };
+  return { db, c };
+}
 
 // NOTE: all items below are hand-written test fixtures for the merge logic. They are not
 // Moodle data and say nothing about whether TAU's real export looks like this.
@@ -122,5 +140,22 @@ describe('iCalendar parsing (generic RFC 5545 fixture)', () => {
     expect(err).not.toContain('SECRET');
     const c = new MoodleIcalAdapter('s', secretUrl, 'Asia/Jerusalem', async () => new Response(ics, { status: 200 }));
     expect((await c.fetchSnapshot(new Date(T0))).items).toHaveLength(3);
+  });
+});
+
+describe('sync query budget (regression: no per-item queries)', () => {
+  it('round trips do not grow with the number of items; an unchanged re-sync writes almost nothing', async () => {
+    const items = Array.from({ length: 60 }, (_, i) => item(String(i), { course: { externalId: `C${i % 5}`, name: `Course ${i % 5}` } }));
+    const first = counting(db);
+    await applySnapshot(first.db, snap(items), T0);
+    expect(first.c.roundTrips).toBeLessThanOrEqual(6);
+
+    const again = counting(db);
+    const r = await applySnapshot(again.db, snap(items), T1);
+    expect(r).toMatchObject({ seen: 60, created: 0, updated: 0 });
+    expect(again.c.roundTrips).toBeLessThanOrEqual(6);
+    expect(again.c.batchStatements).toBe(2); // one bulk last_seen update for courses, one for tasks
+    const seen = (await db.prepare(`SELECT COUNT(*) n FROM external_links WHERE last_seen_at = ?`).bind(T1).first<{ n: number }>())!.n;
+    expect(seen).toBe(65); // 60 items + 5 courses
   });
 });

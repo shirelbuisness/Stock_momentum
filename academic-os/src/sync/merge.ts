@@ -31,6 +31,7 @@ interface LinkRow {
   entity_id: string;
   remote_json: string;
   remote_status: 'present' | 'missing';
+  conflicts_json: string | null;
 }
 
 const courseKey = (id: string) => `course:${id}`;
@@ -38,13 +39,19 @@ const taskKey = (id: string) => `item:${id}`;
 
 async function loadLinks(db: Db, source: string, entityType: 'task' | 'course'): Promise<Map<string, LinkRow>> {
   const rows = (await db.prepare(
-    'SELECT external_id, entity_id, remote_json, remote_status FROM external_links WHERE source = ? AND entity_type = ?',
+    'SELECT external_id, entity_id, remote_json, remote_status, conflicts_json FROM external_links WHERE source = ? AND entity_type = ?',
   ).bind(source, entityType).all<LinkRow>()).results;
   return new Map(rows.map((r) => [r.external_id, r]));
 }
 
 async function syncCourses(db: Db, source: string, courses: ExternalCourse[], now: string): Promise<Map<string, string | null>> {
   const links = await loadLinks(db, source, 'course');
+  // One query for all linked courses (no per-item reads: D1 limits queries per invocation).
+  const existingRows = (await db.prepare(
+    `SELECT c.id, c.name FROM courses c JOIN external_links l ON l.entity_id = c.id
+     WHERE l.source = ? AND l.entity_type = 'course'`,
+  ).bind(source).all<{ id: string; name: string }>()).results;
+  const courseById = new Map(existingRows.map((c) => [c.id, c]));
   const map = new Map<string, string | null>();
   const stmts: DbStatement[] = [];
   for (const c of courses) {
@@ -60,18 +67,27 @@ async function syncCourses(db: Db, source: string, courses: ExternalCourse[], no
       map.set(c.externalId, id);
       continue;
     }
-    const existing = await db.prepare('SELECT id, name FROM courses WHERE id = ?').bind(link.entity_id).first<{ id: string; name: string }>();
+    const existing = courseById.get(link.entity_id);
     map.set(c.externalId, existing ? existing.id : null); // course deleted by the user: keep tasks course-less
     const base = JSON.parse(link.remote_json) as { name: string };
     if (existing && existing.name === base.name && c.name !== base.name) {
       stmts.push(db.prepare('UPDATE courses SET name = ?, updated_at = ? WHERE id = ?').bind(c.name, now, existing.id));
     }
-    stmts.push(db.prepare(
-      'UPDATE external_links SET remote_json = ?, last_seen_at = ? WHERE source = ? AND external_id = ?',
-    ).bind(JSON.stringify({ name: c.name }), now, source, key));
+    if (base.name !== c.name) {
+      stmts.push(db.prepare('UPDATE external_links SET remote_json = ? WHERE source = ? AND external_id = ?')
+        .bind(JSON.stringify({ name: c.name }), source, key));
+    }
   }
+  stmts.push(touchSeen(db, source, courses.map((c) => courseKey(c.externalId)), now));
   if (stmts.length) await db.batch(stmts);
   return map;
+}
+
+/** One statement that marks every seen external id as seen now. */
+function touchSeen(db: Db, source: string, keys: string[], now: string): DbStatement {
+  return db.prepare(
+    `UPDATE external_links SET last_seen_at = ? WHERE source = ? AND external_id IN (SELECT value FROM json_each(?))`,
+  ).bind(now, source, JSON.stringify(keys));
 }
 
 function linkInsert(db: Db, source: string, key: string, type: 'task' | 'course', entityId: string, remote: unknown, now: string) {
@@ -88,6 +104,10 @@ export async function applySnapshot(db: Db, snap: SourceSnapshot, now: string): 
   const courseIds = await syncCourses(db, snap.source, [...uniqueCourses.values()], now);
 
   const links = await loadLinks(db, snap.source, 'task');
+  const linkedTasks = new Map((await db.prepare(
+    `SELECT t.* FROM tasks t JOIN external_links l ON l.entity_id = t.id
+     WHERE l.source = ? AND l.entity_type = 'task'`,
+  ).bind(snap.source).all<Task>()).results.map((t) => [t.id, t]));
   const seenKeys = new Set<string>();
   const stmts: DbStatement[] = [];
 
@@ -107,7 +127,7 @@ export async function applySnapshot(db: Db, snap: SourceSnapshot, now: string): 
       result.created += 1;
       continue;
     }
-    const task = await db.prepare('SELECT * FROM tasks WHERE id = ?').bind(link.entity_id).first<Task>();
+    const task = linkedTasks.get(link.entity_id); // undefined = deleted by the user (tombstone)
     const base = JSON.parse(link.remote_json) as RemoteTaskValues;
     const set: Record<string, string | null> = {};
     const conflicts: { field: string; local: unknown; remote: unknown }[] = [];
@@ -128,11 +148,17 @@ export async function applySnapshot(db: Db, snap: SourceSnapshot, now: string): 
       }
       result.conflicts += conflicts.length ? 1 : 0;
     }
-    stmts.push(db.prepare(
-      `UPDATE external_links SET remote_json = ?, remote_status = 'present', missing_since = NULL,
-         conflicts_json = ?, last_seen_at = ? WHERE source = ? AND external_id = ?`,
-    ).bind(JSON.stringify(remote), conflicts.length ? JSON.stringify(conflicts) : null, now, snap.source, key));
+    const remoteJson = JSON.stringify(remote);
+    const conflictsJson = conflicts.length ? JSON.stringify(conflicts) : null;
+    // Write the link only when something changed; last_seen_at is updated in bulk below.
+    if (remoteJson !== link.remote_json || conflictsJson !== link.conflicts_json || link.remote_status !== 'present') {
+      stmts.push(db.prepare(
+        `UPDATE external_links SET remote_json = ?, remote_status = 'present', missing_since = NULL,
+           conflicts_json = ? WHERE source = ? AND external_id = ?`,
+      ).bind(remoteJson, conflictsJson, snap.source, key));
+    }
   }
+  stmts.push(touchSeen(db, snap.source, [...seenKeys], now));
 
   if (snap.window) {
     for (const [key, link] of links) {

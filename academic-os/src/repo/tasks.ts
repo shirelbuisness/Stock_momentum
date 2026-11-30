@@ -2,7 +2,7 @@ import { newId, type Db } from '../db';
 import { asObject, defined, read, taskStatus, taskType, ValidationError } from '../domain/validate';
 import type { StudySession, Task, TaskFile, TaskStatus, TaskType } from '../domain/types';
 import { taskProgress, type TaskProgress } from '../domain/workload';
-import { NotFoundError, updateRow } from './util';
+import { NotFoundError, updateStatement } from './util';
 
 const UPDATABLE = [
   'title', 'description', 'course_id', 'type', 'estimated_minutes', 'due_at', 'priority',
@@ -122,7 +122,9 @@ export async function updateTask(db: Db, id: string, patch: TaskInput, now: stri
       ).bind(now, id, now));
     }
   }
-  await updateRow(db, 'tasks', id, fields, UPDATABLE);
+  // One transaction: the task edit and the session side effect succeed or fail together.
+  const upd = updateStatement(db, 'tasks', id, fields, UPDATABLE);
+  if (upd) stmts.unshift(upd);
   if (stmts.length) await db.batch(stmts);
   return getTask(db, id);
 }

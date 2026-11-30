@@ -120,6 +120,12 @@ describe('recurrence materialisation', () => {
     expect(rows.find((x) => x.occurrence_date === '2026-12-08')!.title).toBe('Study biology');
     expect(rows.filter((x) => x.title === 'Study biology (lab)')).toHaveLength(5);
 
+    // Regression: a rule edit that fails validation must not delete any occurrence.
+    const before = await count('SELECT COUNT(*) n FROM tasks');
+    await expect(updateRule(db, r.id, { course_id: 'no-such-course' }, '2026-11-30T09:45:00.000Z')).rejects.toBeInstanceOf(ValidationError);
+    expect(await count('SELECT COUNT(*) n FROM tasks')).toBe(before);
+    expect((await db.prepare('SELECT generated_through g FROM recurrence_rules').first<{ g: string }>())!.g).toBe('2026-12-21');
+
     await deleteRule(db, r.id, '2026-11-30T10:00:00.000Z');
     const left = (await db.prepare('SELECT occurrence_date, recurrence_rule_id FROM tasks').all<{ recurrence_rule_id: string | null }>()).results;
     expect(left).toHaveLength(1); // only the edited one survives, now a plain task

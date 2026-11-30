@@ -12,7 +12,7 @@ export interface Env {
   /** Cloudflare Access: https://<team>.cloudflareaccess.com and the application AUD tag. */
   ACCESS_TEAM_DOMAIN?: string;
   ACCESS_AUD?: string;
-  /** Comma-separated e-mails allowed in addition to the Access policy (defence in depth). */
+  /** Required. Comma-separated e-mails allowed, checked in addition to the Access policy (defence in depth). */
   ALLOWED_EMAILS?: string;
   /** Local development only (.dev.vars). Never set in production. */
   DEV_NO_AUTH?: string;
@@ -43,8 +43,11 @@ async function authorize(req: Request, env: Env): Promise<Response | null> {
     if (host === 'localhost' || host === '127.0.0.1') return null;
     return new Response('DEV_NO_AUTH is only honoured on localhost', { status: 403 });
   }
-  if (!env.ACCESS_TEAM_DOMAIN || !env.ACCESS_AUD) {
-    return new Response('server not configured: ACCESS_TEAM_DOMAIN / ACCESS_AUD missing', { status: 503 });
+  const allowedEmails = env.ALLOWED_EMAILS?.split(',').map((s) => s.trim().toLowerCase()).filter(Boolean) ?? [];
+  // Fail closed: without an explicit allow-list, a too-broad Access policy (e.g. "any
+  // e-mail with a one-time PIN") would expose all data to anyone who can receive e-mail.
+  if (!env.ACCESS_TEAM_DOMAIN || !env.ACCESS_AUD || !allowedEmails.length) {
+    return new Response('server not configured: ACCESS_TEAM_DOMAIN / ACCESS_AUD / ALLOWED_EMAILS missing', { status: 503 });
   }
   const token = req.headers.get('cf-access-jwt-assertion');
   if (!token) return new Response('unauthorized', { status: 401 });
@@ -52,7 +55,7 @@ async function authorize(req: Request, env: Env): Promise<Response | null> {
     await verifyAccessJwt(token, {
       teamDomain: env.ACCESS_TEAM_DOMAIN,
       audience: env.ACCESS_AUD,
-      allowedEmails: env.ALLOWED_EMAILS?.split(',').map((s) => s.trim().toLowerCase()).filter(Boolean),
+      allowedEmails,
     });
     return null;
   } catch {

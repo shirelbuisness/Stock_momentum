@@ -56,7 +56,10 @@ describe('Worker auth gate', () => {
 
   it('refuses API calls when Access is not configured or the header is missing', async () => {
     expect((await call(env(), 'https://app.example/api/tasks')).status).toBe(503);
-    expect((await call(env({ ACCESS_TEAM_DOMAIN: 'https://t.cloudflareaccess.com', ACCESS_AUD: 'a' }), 'https://app.example/api/tasks')).status).toBe(401);
+    // Regression: ALLOWED_EMAILS is mandatory (fail closed), even with Access configured.
+    expect((await call(env({ ACCESS_TEAM_DOMAIN: 'https://t.cloudflareaccess.com', ACCESS_AUD: 'a' }), 'https://app.example/api/tasks')).status).toBe(503);
+    expect((await call(env({ ACCESS_TEAM_DOMAIN: 'https://t.cloudflareaccess.com', ACCESS_AUD: 'a', ALLOWED_EMAILS: ' , ' }), 'https://app.example/api/tasks')).status).toBe(503);
+    expect((await call(env({ ACCESS_TEAM_DOMAIN: 'https://t.cloudflareaccess.com', ACCESS_AUD: 'a', ALLOWED_EMAILS: 'me@example.com' }), 'https://app.example/api/tasks')).status).toBe(401);
   });
   it('DEV_NO_AUTH works only on localhost', async () => {
     expect((await call(env({ DEV_NO_AUTH: '1' }), 'https://app.example/api/tasks')).status).toBe(403);
