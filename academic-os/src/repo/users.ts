@@ -29,7 +29,15 @@ export interface Identity {
 export async function resolveUser(db: Db, identity: Identity, defaultTz: string, now: string): Promise<User> {
   const find = () => db.prepare('SELECT * FROM users WHERE auth_subject = ?').bind(identity.subject).first<User>();
   const existing = await find();
-  if (existing) return existing;
+  if (existing) {
+    // The verified e-mail can change (or be reassigned by the provider). Ownership checks use this
+    // stored value, so it must track the latest verified identity, not the first sign-in.
+    if (existing.email !== identity.email) {
+      await db.prepare('UPDATE users SET email = ? WHERE id = ?').bind(identity.email, existing.id).run();
+      return { ...existing, email: identity.email };
+    }
+    return existing;
+  }
   // OR IGNORE: two concurrent first requests must not fail; the loser re-reads below.
   await db.prepare(
     `INSERT OR IGNORE INTO users (id, auth_subject, email, timezone, week_start, daily_study_minutes, version, created_at, updated_at)

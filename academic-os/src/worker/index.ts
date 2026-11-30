@@ -3,6 +3,7 @@ import { materializeAll } from '../repo/recurrences';
 import { resolveUser, type Identity } from '../repo/users';
 import { loadKeyRing, type KeyRing } from '../sync/secrets';
 import { syncDueIntegrations } from '../sync/integrations';
+import { parseAllowedHosts } from '../sync/url-policy';
 import { handleApi } from './api';
 import { verifyAccessJwt } from './auth';
 
@@ -22,6 +23,8 @@ export interface Env {
   INTEGRATION_KEY?: string;
   /** Optional. The one identity allowed to claim pre-multi-user rows (once). */
   LEGACY_OWNER_EMAIL?: string;
+  /** Comma-separated exact calendar host names users may connect. Unset = no feeds (fail closed). */
+  ICAL_ALLOWED_HOSTS?: string;
 }
 
 const DEV_IDENTITY: Identity = { subject: 'dev:local', email: 'dev@localhost' };
@@ -74,6 +77,7 @@ export default {
     }
     return handleApi({
       db: env.DB, user, now, ring, legacyOwnerEmail: env.LEGACY_OWNER_EMAIL,
+      icalAllowedHosts: parseAllowedHosts(env.ICAL_ALLOWED_HOSTS),
     }, req);
   },
 
@@ -82,7 +86,7 @@ export default {
       const now = new Date();
       await materializeAll(env.DB, now.toISOString());
       const ring = await loadKeyRing(env.INTEGRATION_KEY).catch(() => null);
-      if (ring) await syncDueIntegrations(env.DB, ring, now);
+      if (ring) await syncDueIntegrations(env.DB, ring, now, { allowedHosts: parseAllowedHosts(env.ICAL_ALLOWED_HOSTS) });
     })());
   },
 } satisfies ExportedHandler<Env>;

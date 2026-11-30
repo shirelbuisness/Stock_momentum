@@ -1,6 +1,7 @@
 import { newId, type Db } from '../db';
 import { asObject, defined, read, ValidationError } from '../domain/validate';
 import { open, seal, type KeyRing } from '../sync/secrets';
+import { parseFeedUrl } from '../sync/url-policy';
 import { ConflictError, NotFoundError, updateWhere } from './util';
 
 /**
@@ -38,20 +39,21 @@ function view(r: IntegrationRow): IntegrationView {
   return rest;
 }
 
-export function parseIntegrationInput(body: unknown, partial: boolean) {
+/**
+ * Validates a connection request. The URL must pass the deployment's host allowlist
+ * (see sync/url-policy.ts); the canonical form is what gets encrypted.
+ */
+export function parseIntegrationInput(body: unknown, partial: boolean, allowedHosts: string[]) {
   const o = asObject(body);
   const provider = read.oneOf(o, 'provider', PROVIDERS, { required: !partial });
-  const url = read.string(o, 'url', { max: 2048 });
+  const raw = read.string(o, 'url', { max: 2048 });
   let host: string | undefined;
   let secret: string | undefined;
-  if (url !== undefined) {
-    if (url === null) throw new ValidationError('url', 'must not be empty');
-    let u: URL;
-    try { u = new URL(url); } catch { throw new ValidationError('url', 'must be a valid URL'); }
-    // Calendar feeds carry a bearer token in the URL: require TLS.
-    if (u.protocol !== 'https:') throw new ValidationError('url', 'must use https');
-    host = u.host;
-    secret = u.toString();
+  if (raw !== undefined) {
+    if (raw === null) throw new ValidationError('url', 'must not be empty');
+    const parsed = parseFeedUrl(raw, allowedHosts);
+    host = parsed.host;
+    secret = parsed.url;
   }
   return defined({
     provider,

@@ -23,7 +23,7 @@ const ICS = [
 
 /** A signed-in API client for one user (same path as production, minus the Access token). */
 function client(db: TestDb, user: User, extra: Partial<ApiContext> = {}) {
-  const ctx: ApiContext = { db, user, now: () => NOW, ring: null, ...extra };
+  const ctx: ApiContext = { db, user, now: () => NOW, ring: null, icalAllowedHosts: ['calendar.example.org'], ...extra };
   return async (method: string, path: string, body?: unknown) => {
     const r = await handleApi(ctx, new Request(`http://localhost${path}`, {
       method, headers: { 'content-type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body),
@@ -350,8 +350,8 @@ describe('per-user integrations (encrypted, owner-bound, no server-wide secret)'
       VALUES (?, ?, 'ical_feed', 'x', ?, 'v1', 1, 1, 't', 't')`).run(bobRowId, bob.id, sealed);
     const row = db.raw.prepare('SELECT * FROM integrations WHERE id = ?').get(bobRowId) as never;
     const seen: string[] = [];
-    const r = await syncUserIntegrations(db, ring, bob.id, 'UTC', new Date(NOW), feedFetch(seen));
-    expect(r).toEqual([{ id: bobRowId, ok: false, error: 'stored secret cannot be opened; reconnect the integration' }]);
+    const r = await syncUserIntegrations(db, ring, bob.id, 'UTC', new Date(NOW), { allowedHosts: ['calendar.example.org'], fetchFn: feedFetch(seen) });
+    expect(r).toEqual([{ id: bobRowId, ok: false, error: 'secret_unreadable' }]);
     expect(seen).toEqual([]);
     expect(row).toBeTruthy();
   });
@@ -360,14 +360,14 @@ describe('per-user integrations (encrypted, owner-bound, no server-wide secret)'
     const a = client(db, alice, { ring });
     const ia = (await a('POST', '/api/integrations', { provider: 'ical_feed', url: FEED })).body.id;
     const failing = (async () => { throw new Error(`network down for ${FEED}`); }) as unknown as typeof fetch;
-    const r = await syncUserIntegrations(db, ring, alice.id, 'UTC', new Date(NOW), failing);
+    const r = await syncUserIntegrations(db, ring, alice.id, 'UTC', new Date(NOW), { allowedHosts: ['calendar.example.org'], fetchFn: failing });
     expect(r[0]!.ok).toBe(false);
     const stored = db.raw.prepare('SELECT last_status, last_error FROM integrations WHERE id = ?').get(ia) as Record<string, string>;
     expect(stored.last_status).toBe('error');
     expect(JSON.stringify(stored) + JSON.stringify(db.raw.prepare('SELECT error FROM sync_runs').all())).not.toContain('SUPERSECRET');
 
     await a('PATCH', `/api/integrations/${ia}`, { enabled: false, version: 1 });
-    expect(await syncDueIntegrations(db, ring, new Date(NOW), 20, feedFetch([]))).toEqual([]);
+    expect(await syncDueIntegrations(db, ring, new Date(NOW), { allowedHosts: ['calendar.example.org'], fetchFn: feedFetch([]) }, 20)).toEqual([]);
   });
 
   it('changing the feed later keeps the same integration identity and does not duplicate imports', async () => {
@@ -379,6 +379,8 @@ describe('per-user integrations (encrypted, owner-bound, no server-wide secret)'
     const changed = await a('PATCH', `/api/integrations/${ia}`, { url: 'https://calendar.example.org/new?authtoken=NEWTOKEN999', version: v });
     expect(changed.status).toBe(200);
     expect(changed.body.version).toBe(v + 1);
+    // A manual sync within the cooldown is refused by design; age the record to test the import.
+    db.raw.prepare('UPDATE integrations SET last_synced_at = NULL').run();
     await a('POST', '/api/sync/run');
     expect((db.raw.prepare('SELECT COUNT(*) n FROM tasks').get() as { n: number }).n).toBe(1);
     expect(seen.at(-1)).toContain('NEWTOKEN999');

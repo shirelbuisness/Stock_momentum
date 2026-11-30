@@ -1,6 +1,7 @@
 import { newId, type Db, type DbStatement } from '../db';
 import type { Task } from '../domain/types';
 import { buildTask, insertTaskStatement } from '../repo/tasks';
+import { safeErrorCode } from './url-policy';
 import { REMOTE_TASK_FIELDS, type ExternalCourse, type RemoteTaskValues, type SourceAdapter, type SourceSnapshot } from './types';
 
 /**
@@ -207,9 +208,11 @@ export async function runSync(db: Db, userId: string, adapter: SourceAdapter, no
     ).bind(new Date().toISOString(), r.seen, r.created, r.updated, r.missing, r.conflicts, id).run();
     return { id, ok: true as const, ...r };
   } catch (e) {
-    const msg = e instanceof Error ? e.message : String(e);
+    // Only a fixed code is stored or returned. Raw messages can contain SQL, or text that
+    // came from the feed or the URL.
+    const code = safeErrorCode(e);
     await db.prepare(`UPDATE sync_runs SET status = 'error', finished_at = ?, error = ? WHERE id = ?`)
-      .bind(new Date().toISOString(), msg.slice(0, 1000), id).run();
-    return { id, ok: false as const, error: msg };
+      .bind(new Date().toISOString(), code, id).run();
+    return { id, ok: false as const, error: code };
   }
 }

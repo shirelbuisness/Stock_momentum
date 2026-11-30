@@ -18,7 +18,7 @@ import {
 import { parseUserPatch, updateUser, type User } from '../repo/users';
 import { ConflictError, NotFoundError, PreconditionRequiredError, requireVersion } from '../repo/util';
 import type { KeyRing } from '../sync/secrets';
-import { syncUserIntegrations } from '../sync/integrations';
+import { syncUserIntegrations, type FeedConfig } from '../sync/integrations';
 
 export interface ApiContext {
   db: Db;
@@ -29,6 +29,8 @@ export interface ApiContext {
   ring: KeyRing | null;
   /** Identity allowed to claim pre-multi-user rows (LEGACY_OWNER_EMAIL). */
   legacyOwnerEmail?: string;
+  /** Calendar hosts this deployment trusts (ICAL_ALLOWED_HOSTS). Empty = feeds disabled. */
+  icalAllowedHosts: string[];
   fetchFn?: typeof fetch;
 }
 
@@ -44,6 +46,7 @@ const body = async (req: Request) => {
   try { return await req.json(); } catch { throw new ValidationError('body', 'invalid JSON'); }
 };
 const uid = (c: ApiContext) => c.user.id;
+const feedConfig = (c: ApiContext): FeedConfig => ({ allowedHosts: c.icalAllowedHosts, fetchFn: c.fetchFn });
 const tz = (c: ApiContext) => c.user.timezone;
 const me = (c: ApiContext, u: User = c.user) => ({
   timezone: u.timezone, week_start: u.week_start, daily_study_minutes: u.daily_study_minutes,
@@ -113,15 +116,15 @@ route('PATCH', '/api/recurrences/:id', async (c, r, p) => {
 route('DELETE', '/api/recurrences/:id', async (c, _r, p) => { await deleteRule(c.db, uid(c), p.id!, c.now()); return { ok: true }; });
 
 route('GET', '/api/integrations', (c) => listIntegrations(c.db, uid(c)));
-route('POST', '/api/integrations', async (c, r) => createIntegration(c.db, c.ring, uid(c), parseIntegrationInput(await body(r), false), c.now()));
+route('POST', '/api/integrations', async (c, r) => createIntegration(c.db, c.ring, uid(c), parseIntegrationInput(await body(r), false, c.icalAllowedHosts), c.now()));
 route('PATCH', '/api/integrations/:id', async (c, r, p) => {
   const b = await body(r);
-  return updateIntegration(c.db, c.ring, uid(c), p.id!, parseIntegrationInput(b, true), requireVersion(b), c.now());
+  return updateIntegration(c.db, c.ring, uid(c), p.id!, parseIntegrationInput(b, true, c.icalAllowedHosts), requireVersion(b), c.now());
 });
 route('DELETE', '/api/integrations/:id', async (c, _r, p) => { await deleteIntegration(c.db, uid(c), p.id!); return { ok: true }; });
 route('POST', '/api/sync/run', async (c) => {
   if (!c.ring) throw new ValidationError('sync', 'integrations are not configured on this server');
-  return syncUserIntegrations(c.db, c.ring, uid(c), tz(c), new Date(), c.fetchFn);
+  return syncUserIntegrations(c.db, c.ring, uid(c), tz(c), new Date(), feedConfig(c), { manual: true });
 });
 route('GET', '/api/sync/runs', async (c) =>
   (await c.db.prepare('SELECT * FROM sync_runs WHERE user_id = ? ORDER BY started_at DESC LIMIT 20').bind(uid(c)).all()).results);

@@ -67,8 +67,9 @@ npm run check                           # typecheck + tests + build + deploy dry
 2. Run `npm run db:migrate:remote`, then `npm run deploy`.
 3. In Cloudflare Zero Trust, create a self-hosted Access application for the Worker's custom domain, with a policy that allows only your e-mail. Put its AUD tag and team domain into `ACCESS_AUD` and `ACCESS_TEAM_DOMAIN` and your address into `ALLOWED_EMAILS` (Worker variables). All three are required: without them, the API returns 503. `workers_dev` is off, so the only route in is the Access-protected one.
 4. Create the integration key: `openssl rand -base64 32 | npx wrangler secret put INTEGRATION_KEY`. Without it, calendar connections are unavailable (nothing is stored in clear).
+   **Calendar feeds are off until you set `ICAL_ALLOWED_HOSTS`** (a comma-separated list of exact host names, for example `calendar.example.edu`). Feeds can only point to listed hosts, and the list is checked again before every request. This is a deliberate fail-closed default: the Worker must not fetch arbitrary URLs for authenticated users.
 5. Optional, to restore data from before accounts existed: set `LEGACY_OWNER_EMAIL` to your address, sign in, then use Settings → "Claim unowned data" once.
-6. Backups: D1 Time Travel, plus `npx wrangler d1 export academic-os --remote --output backup.sql` whenever you want an offline copy.
+7. Backups: D1 Time Travel, plus `npx wrangler d1 export academic-os --remote --output backup.sql` whenever you want an offline copy.
 
 ## Devices
 
@@ -87,7 +88,9 @@ Files: the server has no file storage yet. Tasks hold links. Exports are plain d
 - **Ownership.** Every row belongs to one user. Every query filters by owner, and child rows (sessions, files) are reached only through a task that was verified as the caller's. A request without a valid identity never reaches the data layer (`authenticate` fails closed: 401/403/503).
 - **Legacy rows.** Rows created before accounts have no owner and are invisible to everyone. Signing in never assigns them. Only `LEGACY_OWNER_EMAIL` can claim them, once (a single-row claim table), in one transaction that rolls back on any failure.
 - **Concurrency.** Every mutable record carries a `version`. Updates must send the version they read. A stale update gets `409` with the current record and changes nothing; a missing version gets `428`. Side effects (for example, skipping sessions when a task is completed) are guarded by the same version check. Calendar imports bump the version, so an open editor sees the change instead of overwriting it.
-- **Integrations.** A calendar feed URL is a bearer secret. It is sealed with AES-256-GCM under `INTEGRATION_KEY`, bound to its owner and row (copying it to another user fails), never returned by the API, and never included in exports or error messages. The key id is stored for future rotation. Sources are per integration (`ical_feed:<id>`), so import identity does not depend on an institution or year.
+- **Calendar feeds (outbound fetch).** A feed URL must be `https`, have no credentials and no explicit port, name a public host (no IP literal, no single-label or localhost name), and its host must be in `ICAL_ALLOWED_HOSTS`. The check runs on input and again before every request. Redirects are not followed. Each request has a 10 s timeout, the body is capped at 2 MiB (streamed, cut off at the cap), and an import is refused above 500 events. Errors are reported as fixed codes (`feed_unreachable`, `feed_redirect`, `feed_not_calendar`, …). No URL and no response text is stored, logged, or returned. A run holds a per-integration lease (5 min, expires on its own), and a manual "Sync now" is refused within 5 minutes of the last sync. The URL is sealed with AES-256-GCM under `INTEGRATION_KEY` and bound to its owner and row, so a copied ciphertext fails to open.
+- **Known limits of this approach.** The Workers runtime does not let code pin the IP address it connects to, so DNS answers for an allowed name are trusted as the platform gives them (no DNS-rebinding protection beyond that). The allowlist is exact-match, and because redirects are not followed, an allowed host cannot send the Worker on to a second destination. Whether the platform itself blocks requests to private address space was not verified in this environment.
+
 - **Planning.** "Suggested focus" uses ordered rules, not a score: overdue work; then deadline work by the daily amount it still needs; then undated work by priority, favouring the least-studied course. Suggestions are capped by the daily study budget minus what is already planned today.
 
 ### Before going public
@@ -95,6 +98,7 @@ Files: the server has no file storage yet. Tasks hold links. Exports are plain d
 1. **Sign-up and account deletion**, with their own identity provider. Account deletion must remove all of a user's rows (rows cascade from `users`).
 2. **Rate limits and quotas** per user; free-tier limits are shared.
 3. **Delete is not versioned.** Deleting a task that another device just edited deletes it. Acceptable for a single student; revisit for shared data.
-4. **Key rotation** for `INTEGRATION_KEY` (the schema stores `key_id`; the loader supports one key today).
-5. **Availability** is a single daily number. Per-weekday or per-date availability needs its own table and UI.
-6. **Backups**: D1 Time Travel plus the JSON export. Add a scheduled off-platform export before real data matters.
+4. **Key rotation** for `INTEGRATION_KEY` (the schema stores `key_id`; the loader supports one key today). Rotating the key without a re-seal step makes every stored feed unreadable; users then reconnect.
+5. **Migrations are not atomic across files.** A migration file is one or more statements; D1 batches are transactional, but applying a file that fails part-way can leave the schema partly changed. Recovery: check `d1_migrations` and the schema (`wrangler d1 execute … --command ".schema"`), finish or undo the partial change by hand, then re-apply. Keep each new migration to one logical change and additive where possible.
+6. **Availability** is a single daily number. Per-weekday or per-date availability needs its own table and UI.
+7. **Backups**: D1 Time Travel plus the JSON export. Add a scheduled off-platform export before real data matters.

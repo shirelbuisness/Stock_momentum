@@ -77,7 +77,7 @@ describe('HTTP API', () => {
   beforeEach(async () => {
     const db = createTestDb();
     const user = await resolveUser(db, { subject: 'test:u1', email: 'u1@example.org' }, 'Asia/Jerusalem', '2026-11-30T08:00:00.000Z');
-    ctx = { db, user, now: () => '2026-11-30T08:00:00.000Z', ring: null };
+    ctx = { db, user, now: () => '2026-11-30T08:00:00.000Z', ring: null, icalAllowedHosts: [] };
   });
   const api = async (method: string, path: string, body?: unknown) => {
     const r = await handleApi(ctx, new Request(`http://localhost${path}`, {

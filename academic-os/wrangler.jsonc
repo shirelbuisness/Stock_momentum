@@ -28,5 +28,6 @@
     // Per-user connections are created in Settings. Secrets (never commit them):
     //   wrangler secret put INTEGRATION_KEY     (base64 of 32 random bytes)
     //   LEGACY_OWNER_EMAIL: optional, the one identity that may claim pre-multi-user rows.
+    //   ICAL_ALLOWED_HOSTS: exact calendar host names users may connect (e.g. "calendar.example.edu"). Unset = no feeds.
   }
 }

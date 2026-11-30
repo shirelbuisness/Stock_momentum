@@ -8,7 +8,7 @@ const NOW = '2026-11-30T08:00:00.000Z';
 type TestDb = ReturnType<typeof createTestDb>;
 
 async function asUser(db: TestDb, user: User) {
-  const ctx: ApiContext = { db, user, now: () => NOW, ring: null };
+  const ctx: ApiContext = { db, user, now: () => NOW, ring: null, icalAllowedHosts: [] };
   return async (method: string, path: string, body?: unknown) => {
     const r = await handleApi(ctx, new Request(`http://localhost${path}`, {
       method, headers: { 'content-type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body),
@@ -112,7 +112,7 @@ describe('upgrading a single-user database (migrations 0002 and 0003)', () => {
     expect(second.id).not.toBe(first.id);
     expect((await resolveUser(db, { subject: 'access:first', email: 'first@example.org' }, 'UTC', NOW)).id).toBe(first.id);
     // Invisible to every user (ownership filter), including the first signed-in one.
-    const ctx = { db, user: first, now: () => NOW, ring: null };
+    const ctx = { db, user: first, now: () => NOW, ring: null, icalAllowedHosts: [] };
     expect(await (await handleApi(ctx, new Request('http://x/api/tasks?status=all'))).json()).toEqual([]);
   });
 });

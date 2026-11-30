@@ -110,9 +110,10 @@ describe('sync merge', () => {
     const ok = await runSync(db, uid, { source: SRC, fetchSnapshot: async () => snap([item('1')]) }, new Date(T0));
     expect(ok).toMatchObject({ ok: true, created: 1 });
     const bad = await runSync(db, uid, { source: SRC, fetchSnapshot: async () => { throw new Error('boom'); } }, new Date(T1));
-    expect(bad).toMatchObject({ ok: false, error: 'boom' });
+    // Raw messages are never stored: only a fixed code (see url-policy.ts).
+    expect(bad).toMatchObject({ ok: false, error: 'import_failed' });
     const runs = (await db.prepare('SELECT status, error FROM sync_runs ORDER BY started_at').all()).results;
-    expect(runs).toEqual([{ status: 'ok', error: null }, { status: 'error', error: 'boom' }]);
+    expect(runs).toEqual([{ status: 'ok', error: null }, { status: 'error', error: 'import_failed' }]);
   });
 });
 
@@ -138,12 +139,13 @@ describe('iCalendar parsing (generic RFC 5545 fixture)', () => {
 
   it('adapter rejects non-calendar responses without leaking the URL', async () => {
     const secretUrl = 'https://moodle.example/calendar/export_execute.php?userid=1&authtoken=SECRET';
-    const a = new MoodleIcalAdapter('s', secretUrl, 'Asia/Jerusalem', async () => new Response('Invalid authentication', { status: 200 }));
-    await expect(a.fetchSnapshot(new Date(T0))).rejects.toThrow(/not an iCalendar response/);
-    const b = new MoodleIcalAdapter('s', secretUrl, 'Asia/Jerusalem', async () => { throw new Error(`failed ${secretUrl}`); });
+    const opts = (fetchFn: typeof fetch) => ({ allowedHosts: ['moodle.example'], fetchFn });
+    const a = new MoodleIcalAdapter('s', secretUrl, 'Asia/Jerusalem', opts(async () => new Response('Invalid authentication', { status: 200 })));
+    await expect(a.fetchSnapshot(new Date(T0))).rejects.toThrow('feed_not_calendar');
+    const b = new MoodleIcalAdapter('s', secretUrl, 'Asia/Jerusalem', opts(async () => { throw new Error(`failed ${secretUrl}`); }));
     const err = await b.fetchSnapshot(new Date(T0)).catch((e: Error) => e.message);
-    expect(err).not.toContain('SECRET');
-    const c = new MoodleIcalAdapter('s', secretUrl, 'Asia/Jerusalem', async () => new Response(ics, { status: 200 }));
+    expect(err).toBe('feed_unreachable');
+    const c = new MoodleIcalAdapter('s', secretUrl, 'Asia/Jerusalem', opts(async () => new Response(ics, { status: 200 })));
     expect((await c.fetchSnapshot(new Date(T0))).items).toHaveLength(3);
   });
 });
