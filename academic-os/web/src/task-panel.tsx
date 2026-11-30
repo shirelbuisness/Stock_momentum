@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'preact/hooks';
+import { useEffect, useRef, useState } from 'preact/hooks';
 import { TASK_TYPES, type Task, type TaskType } from '../../src/domain/types';
 import { api, ApiError, type TaskDetail } from './api';
 import { fmtDateTime, fromLocalInput, minutes, PRIORITY_LABEL, toLocalInput, TYPE_LABEL } from './format';
@@ -24,10 +24,27 @@ export function TaskPanel({ ctx, id, onClose, onCreated }: { ctx: AppCtx; id: st
 
   const load = () => api.task(id).then((d) => { setDetail(d); setForm(toForm(d.task)); }).catch(ctx.reportError);
   useEffect(() => { if (!isNew) load(); else { setDetail(null); setForm(emptyForm); } }, [id]);
+  const panelRef = useRef<HTMLElement>(null);
+  // Modal dialog behaviour: focus moves in, Tab stays inside, Escape closes, focus returns.
   useEffect(() => {
-    const k = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose(); };
+    const opener = document.activeElement as HTMLElement | null;
+    const panel = panelRef.current;
+    (panel?.querySelector<HTMLElement>('input, select, textarea, button') ?? panel)?.focus();
+    const k = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') { onClose(); return; }
+      if (e.key !== 'Tab' || !panel) return;
+      const items = [...panel.querySelectorAll<HTMLElement>('a[href], button:not([disabled]), input, select, textarea')]
+        .filter((el) => el.offsetParent !== null);
+      if (!items.length) return;
+      const first = items[0]!;
+      const last = items[items.length - 1]!;
+      if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }
+      else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
+    };
     addEventListener('keydown', k);
-    return () => removeEventListener('keydown', k);
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden'; // no background scrolling behind the dialog on touch devices
+    return () => { removeEventListener('keydown', k); document.body.style.overflow = prevOverflow; opener?.focus?.(); };
   }, []);
 
   const set = <K extends keyof Form>(k: K) => (e: Event) =>
@@ -58,16 +75,16 @@ export function TaskPanel({ ctx, id, onClose, onCreated }: { ctx: AppCtx; id: st
 
   return (
     <div class="overlay" onClick={(e) => { if (e.target === e.currentTarget) onClose(); }}>
-      <aside class="panel" role="dialog" aria-label={isNew ? 'New task' : 'Edit task'}>
+      <aside class="panel" role="dialog" aria-modal="true" aria-label={isNew ? 'New task' : 'Edit task'} ref={panelRef} tabIndex={-1}>
         <div class="panel-head">
           <h2>{isNew ? 'New task' : 'Task'}</h2>
           <button class="link" onClick={onClose}>Close ✕</button>
         </div>
         {t?.source === 'moodle' && (
-          <p class="note">Imported from Moodle. Title, type, deadline, link and course follow Moodle unless you change them here; your status, estimate, priority, notes and sessions are never overwritten.</p>
+          <p class="note">Imported from a learning platform. Title, type, deadline, link and course follow the platform unless you change them here; your status, estimate, priority, notes and sessions are never overwritten.</p>
         )}
         <form onSubmit={save} class="form">
-          <label class="full">Title<input class={fieldErr('title')} value={form.title} onInput={set('title')} required maxLength={300} autoFocus={isNew} /></label>
+          <label class="full">Title<input class={fieldErr('title')} dir="auto" value={form.title} onInput={set('title')} required maxLength={300} /></label>
           <label>Course
             <select value={form.course_id} onChange={set('course_id')}>
               <option value="">— none —</option>
@@ -83,8 +100,8 @@ export function TaskPanel({ ctx, id, onClose, onCreated }: { ctx: AppCtx; id: st
             <select value={form.priority} onChange={set('priority')}>{[1, 2, 3, 4].map((p) => <option key={p} value={p}>{PRIORITY_LABEL[p]}</option>)}</select>
           </label>
           <label>Link (optional)<input class={fieldErr('url')} type="url" value={form.url} onInput={set('url')} placeholder="https://…" /></label>
-          <label class="full">Description<textarea rows={2} value={form.description} onInput={set('description')} /></label>
-          <label class="full">Notes<textarea rows={3} value={form.notes} onInput={set('notes')} /></label>
+          <label class="full">Description<textarea rows={2} dir="auto" value={form.description} onInput={set('description')} /></label>
+          <label class="full">Notes<textarea rows={3} dir="auto" value={form.notes} onInput={set('notes')} /></label>
           {err && <p class="error full">{err.msg}</p>}
           <div class="actions full">
             <button class="primary" type="submit" disabled={busy}>{isNew ? 'Create' : 'Save'}</button>

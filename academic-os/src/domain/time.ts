@@ -3,7 +3,8 @@
  * local dates are "YYYY-MM-DD" and local times "HH:MM" in an IANA timezone.
  */
 
-export const DEFAULT_TZ = 'Asia/Jerusalem';
+/** Fallback only, for new users when the deployment sets no TIMEZONE. Users set their own. */
+export const DEFAULT_TZ = 'UTC';
 
 const fmtCache = new Map<string, Intl.DateTimeFormat>();
 function formatter(tz: string): Intl.DateTimeFormat {
@@ -94,3 +95,12 @@ export function addMinutes(iso: string, minutes: number): string {
 }
 
 const pad = (n: number) => String(n).padStart(2, '0');
+
+export function isValidTimeZone(tz: string): boolean {
+  try {
+    new Intl.DateTimeFormat('en-US', { timeZone: tz });
+    return true;
+  } catch {
+    return false;
+  }
+}

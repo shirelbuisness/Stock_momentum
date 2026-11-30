@@ -5,6 +5,7 @@ import { applySnapshot, runSync } from '../src/sync/merge';
 import { MoodleIcalAdapter, eventToItem } from '../src/sync/moodle-ical';
 import type { ExternalItem, SourceSnapshot } from '../src/sync/types';
 import type { Db, DbStatement } from '../src/db';
+import { resolveUser } from '../src/repo/users';
 import { createTestDb } from './sqlite-d1';
 
 /** Wraps a Db and counts round trips (each query or batch) and statements inside batches. */
@@ -37,15 +38,19 @@ const item = (id: string, over: Partial<ExternalItem> = {}): ExternalItem => ({
 const snap = (items: ExternalItem[], window: SourceSnapshot['window'] = null): SourceSnapshot => ({ source: SRC, items, window });
 
 let db: ReturnType<typeof createTestDb>;
-beforeEach(() => { db = createTestDb(); });
+let uid: string;
+beforeEach(async () => {
+  db = createTestDb();
+  uid = (await resolveUser(db, { subject: 'test:u1', email: 'u1@example.org' }, 'UTC', T0)).id;
+});
 const tasks = async () => (await db.prepare('SELECT * FROM tasks ORDER BY title').all<Record<string, unknown>>()).results;
 const link = async (id: string) => db.prepare('SELECT * FROM external_links WHERE source = ? AND external_id = ?').bind(SRC, `item:${id}`).first<Record<string, string | null>>();
 
 describe('sync merge', () => {
   it('imports once; repeated syncs create no duplicates', async () => {
-    const r1 = await applySnapshot(db, snap([item('1'), item('2'), item('1')]), T0);
+    const r1 = await applySnapshot(db, uid, snap([item('1'), item('2'), item('1')]), T0);
     expect(r1).toMatchObject({ seen: 2, created: 2 });
-    const r2 = await applySnapshot(db, snap([item('1'), item('2')]), T1);
+    const r2 = await applySnapshot(db, uid, snap([item('1'), item('2')]), T1);
     expect(r2).toMatchObject({ seen: 2, created: 0, updated: 0 });
     expect(await tasks()).toHaveLength(2);
     expect((await db.prepare('SELECT COUNT(*) n FROM courses').first<{ n: number }>())!.n).toBe(1);
@@ -53,11 +58,11 @@ describe('sync merge', () => {
   });
 
   it('remote changes update untouched fields; user edits win and are recorded as conflicts', async () => {
-    await applySnapshot(db, snap([item('1')]), T0);
+    await applySnapshot(db, uid, snap([item('1')]), T0);
     const [t] = await tasks();
-    await updateTask(db, t!.id as string, { title: 'My title', priority: 1, estimated_minutes: 90, status: 'in_progress' }, T0);
+    await updateTask(db, uid, t!.id as string, { title: 'My title', priority: 1, estimated_minutes: 90, status: 'in_progress' }, T0);
 
-    const r = await applySnapshot(db, snap([item('1', { title: 'Renamed upstream', dueAt: '2026-12-06T21:59:00.000Z' })]), T1);
+    const r = await applySnapshot(db, uid, snap([item('1', { title: 'Renamed upstream', dueAt: '2026-12-06T21:59:00.000Z' })]), T1);
     expect(r).toMatchObject({ updated: 1, conflicts: 1 });
     const [after] = await tasks();
     expect(after).toMatchObject({
@@ -68,43 +73,43 @@ describe('sync merge', () => {
     expect(JSON.parse((await link('1'))!.conflicts_json!)).toEqual([{ field: 'title', local: 'My title', remote: 'Renamed upstream' }]);
 
     // When the user's value later matches upstream, the conflict clears.
-    await applySnapshot(db, snap([item('1', { title: 'My title', dueAt: '2026-12-06T21:59:00.000Z' })]), T1);
+    await applySnapshot(db, uid, snap([item('1', { title: 'My title', dueAt: '2026-12-06T21:59:00.000Z' })]), T1);
     expect((await link('1'))!.conflicts_json).toBeNull();
   });
 
   it('missing items are flagged, never deleted, and only inside the snapshot window', async () => {
-    await applySnapshot(db, snap([item('in', { dueAt: '2026-12-03T10:00:00.000Z' }), item('old', { dueAt: '2026-11-01T10:00:00.000Z' })]), T0);
+    await applySnapshot(db, uid, snap([item('in', { dueAt: '2026-12-03T10:00:00.000Z' }), item('old', { dueAt: '2026-11-01T10:00:00.000Z' })]), T0);
     const window = { from: '2026-12-01T00:00:00.000Z', to: '2026-12-15T00:00:00.000Z' };
-    const r = await applySnapshot(db, snap([], window), T1);
+    const r = await applySnapshot(db, uid, snap([], window), T1);
     expect(r.missing).toBe(1);
     expect((await link('in'))!.remote_status).toBe('missing');
     expect((await link('old'))!.remote_status).toBe('present');
     expect(await tasks()).toHaveLength(2);
     // It comes back → present again.
-    await applySnapshot(db, snap([item('in', { dueAt: '2026-12-03T10:00:00.000Z' })], window), T1);
+    await applySnapshot(db, uid, snap([item('in', { dueAt: '2026-12-03T10:00:00.000Z' })], window), T1);
     expect((await link('in'))!).toMatchObject({ remote_status: 'present', missing_since: null });
   });
 
   it('a task the user deleted is not resurrected', async () => {
-    await applySnapshot(db, snap([item('1')]), T0);
-    await deleteTask(db, (await tasks())[0]!.id as string);
-    await applySnapshot(db, snap([item('1', { title: 'changed' })]), T1);
+    await applySnapshot(db, uid, snap([item('1')]), T0);
+    await deleteTask(db, uid, (await tasks())[0]!.id as string);
+    await applySnapshot(db, uid, snap([item('1', { title: 'changed' })]), T1);
     expect(await tasks()).toHaveLength(0);
   });
 
   it('course renames follow upstream unless the user renamed the course', async () => {
-    await applySnapshot(db, snap([item('1')]), T0);
-    await applySnapshot(db, snap([item('1', { course: { externalId: 'C1', name: 'Course 1 (2026)' } })]), T1);
+    await applySnapshot(db, uid, snap([item('1')]), T0);
+    await applySnapshot(db, uid, snap([item('1', { course: { externalId: 'C1', name: 'Course 1 (2026)' } })]), T1);
     expect((await db.prepare('SELECT name FROM courses').first<{ name: string }>())!.name).toBe('Course 1 (2026)');
     await db.prepare(`UPDATE courses SET name = 'Algorithms'`).run();
-    await applySnapshot(db, snap([item('1', { course: { externalId: 'C1', name: 'Something else' } })]), T1);
+    await applySnapshot(db, uid, snap([item('1', { course: { externalId: 'C1', name: 'Something else' } })]), T1);
     expect((await db.prepare('SELECT name FROM courses').first<{ name: string }>())!.name).toBe('Algorithms');
   });
 
   it('runSync records success and errors in sync_runs', async () => {
-    const ok = await runSync(db, { source: SRC, fetchSnapshot: async () => snap([item('1')]) }, new Date(T0));
+    const ok = await runSync(db, uid, { source: SRC, fetchSnapshot: async () => snap([item('1')]) }, new Date(T0));
     expect(ok).toMatchObject({ ok: true, created: 1 });
-    const bad = await runSync(db, { source: SRC, fetchSnapshot: async () => { throw new Error('boom'); } }, new Date(T1));
+    const bad = await runSync(db, uid, { source: SRC, fetchSnapshot: async () => { throw new Error('boom'); } }, new Date(T1));
     expect(bad).toMatchObject({ ok: false, error: 'boom' });
     const runs = (await db.prepare('SELECT status, error FROM sync_runs ORDER BY started_at').all()).results;
     expect(runs).toEqual([{ status: 'ok', error: null }, { status: 'error', error: 'boom' }]);
@@ -147,11 +152,11 @@ describe('sync query budget (regression: no per-item queries)', () => {
   it('round trips do not grow with the number of items; an unchanged re-sync writes almost nothing', async () => {
     const items = Array.from({ length: 60 }, (_, i) => item(String(i), { course: { externalId: `C${i % 5}`, name: `Course ${i % 5}` } }));
     const first = counting(db);
-    await applySnapshot(first.db, snap(items), T0);
+    await applySnapshot(first.db, uid, snap(items), T0);
     expect(first.c.roundTrips).toBeLessThanOrEqual(6);
 
     const again = counting(db);
-    const r = await applySnapshot(again.db, snap(items), T1);
+    const r = await applySnapshot(again.db, uid, snap(items), T1);
     expect(r).toMatchObject({ seen: 60, created: 0, updated: 0 });
     expect(again.c.roundTrips).toBeLessThanOrEqual(6);
     expect(again.c.batchStatements).toBe(2); // one bulk last_seen update for courses, one for tasks

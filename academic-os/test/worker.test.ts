@@ -2,6 +2,7 @@ import { beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { handleApi, type ApiContext } from '../src/worker/api';
 import { verifyAccessJwt } from '../src/worker/auth';
 import worker, { type Env } from '../src/worker/index';
+import { resolveUser } from '../src/repo/users';
 import { createTestDb } from './sqlite-d1';
 
 const b64url = (b: ArrayBuffer | Uint8Array | string) =>
@@ -73,7 +74,11 @@ describe('Worker auth gate', () => {
 
 describe('HTTP API', () => {
   let ctx: ApiContext;
-  beforeEach(() => { ctx = { db: createTestDb(), tz: 'Asia/Jerusalem', now: () => '2026-11-30T08:00:00.000Z' }; });
+  beforeEach(async () => {
+    const db = createTestDb();
+    const user = await resolveUser(db, { subject: 'test:u1', email: 'u1@example.org' }, 'Asia/Jerusalem', '2026-11-30T08:00:00.000Z');
+    ctx = { db, user, now: () => '2026-11-30T08:00:00.000Z' };
+  });
   const api = async (method: string, path: string, body?: unknown) => {
     const r = await handleApi(ctx, new Request(`http://localhost${path}`, {
       method, headers: { 'content-type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body),

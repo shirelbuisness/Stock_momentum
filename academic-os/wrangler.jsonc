@@ -22,9 +22,10 @@
   // Every 6 hours: roll recurring occurrences forward; sync Moodle if MOODLE_ICAL_URL is set.
   "triggers": { "crons": ["17 */6 * * *"] },
   "vars": {
-    "TIMEZONE": "Asia/Jerusalem",
-    "MOODLE_SOURCE": "moodle:tau:2026"
+    // Default timezone for new users; each user's own setting (Settings) overrides it.
+    "TIMEZONE": "UTC"
     // ACCESS_TEAM_DOMAIN, ACCESS_AUD, ALLOWED_EMAILS: set in the dashboard or here after creating the Access app.
-    // MOODLE_ICAL_URL: `wrangler secret put MOODLE_ICAL_URL` — never commit it.
+    // Interim single-account sync (off unless all three are set): MOODLE_SOURCE (e.g. "moodle:tau:2026"),
+    // MOODLE_OWNER_EMAIL, and the secret MOODLE_ICAL_URL (`wrangler secret put`, never commit it).
   }
 }

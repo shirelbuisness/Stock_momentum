@@ -6,6 +6,9 @@ import { splitMinutes, taskProgress } from '../domain/workload';
 import { getTask } from './tasks';
 import { NotFoundError, updateRow } from './util';
 
+// Sessions have no user_id column: they are owned through their task, and every query
+// below joins or sub-selects tasks.user_id.
+
 const UPDATABLE = ['start_at', 'end_at', 'status', 'actual_minutes', 'notes', 'updated_at'] as const;
 const MAX_SESSION_MINUTES = 12 * 60;
 
@@ -13,7 +16,7 @@ const MAX_SESSION_MINUTES = 12 * 60;
 export function parseSessionInput(body: unknown, partial: boolean) {
   const o = asObject(body);
   const start_at = read.instant(o, 'start_at', { required: !partial });
-  let end_at = read.instant(o, 'end_at');
+  const end_at = read.instant(o, 'end_at');
   const minutes = read.int(o, 'minutes', { min: 1, max: MAX_SESSION_MINUTES });
   if (minutes && end_at) throw new ValidationError('minutes', 'give either end_at or minutes, not both');
   return defined({
@@ -49,8 +52,8 @@ export function buildSession(taskId: string, start: string, end: string, now: st
   };
 }
 
-export async function createSession(db: Db, taskId: string, input: SessionInput, now: string): Promise<StudySession> {
-  await getTask(db, taskId);
+export async function createSession(db: Db, userId: string, taskId: string, input: SessionInput, now: string): Promise<StudySession> {
+  await getTask(db, userId, taskId);
   const start = input.start_at!;
   const end = input.end_at ?? (input.minutes ? addMinutes(start, input.minutes) : undefined);
   if (!end) throw new ValidationError('end_at', 'give end_at or minutes');
@@ -61,8 +64,10 @@ export async function createSession(db: Db, taskId: string, input: SessionInput,
   return s;
 }
 
-export async function getSession(db: Db, id: string): Promise<StudySession> {
-  const s = await db.prepare('SELECT * FROM study_sessions WHERE id = ?').bind(id).first<StudySession>();
+export async function getSession(db: Db, userId: string, id: string): Promise<StudySession> {
+  const s = await db.prepare(
+    'SELECT s.* FROM study_sessions s JOIN tasks t ON t.id = s.task_id WHERE s.id = ? AND t.user_id = ?',
+  ).bind(id, userId).first<StudySession>();
   if (!s) throw new NotFoundError('session', id);
   return s;
 }
@@ -71,8 +76,8 @@ export async function getSession(db: Db, id: string): Promise<StudySession> {
  * Reschedule and/or record a session. Moving start_at alone keeps the session's length;
  * `minutes` changes the length.
  */
-export async function updateSession(db: Db, id: string, input: SessionInput, now: string): Promise<StudySession> {
-  const cur = await getSession(db, id);
+export async function updateSession(db: Db, userId: string, id: string, input: SessionInput, now: string): Promise<StudySession> {
+  const cur = await getSession(db, userId, id); // ownership check
   const length = Date.parse(cur.end_at) - Date.parse(cur.start_at);
   const start = input.start_at ?? cur.start_at;
   const end = input.end_at ?? (input.minutes ? addMinutes(start, input.minutes)
@@ -80,11 +85,13 @@ export async function updateSession(db: Db, id: string, input: SessionInput, now
   checkSpan(start, end);
   const { minutes: _m, ...rest } = input;
   await updateRow(db, 'study_sessions', id, { ...rest, start_at: start, end_at: end, updated_at: now }, UPDATABLE);
-  return getSession(db, id);
+  return getSession(db, userId, id);
 }
 
-export async function deleteSession(db: Db, id: string): Promise<void> {
-  const r = await db.prepare('DELETE FROM study_sessions WHERE id = ?').bind(id).run();
+export async function deleteSession(db: Db, userId: string, id: string): Promise<void> {
+  const r = await db.prepare(
+    'DELETE FROM study_sessions WHERE id = ? AND task_id IN (SELECT id FROM tasks WHERE user_id = ?)',
+  ).bind(id, userId).run();
   if (!r.meta.changes) throw new NotFoundError('session', id);
 }
 
@@ -97,14 +104,26 @@ export interface AgendaSession extends StudySession {
   course_color: string | null;
 }
 
+const AGENDA_SELECT = `SELECT s.*, t.title AS task_title, t.type AS task_type, t.status AS task_status, t.course_id,
+    c.name AS course_name, c.color AS course_color
+  FROM study_sessions s JOIN tasks t ON t.id = s.task_id LEFT JOIN courses c ON c.id = t.course_id`;
+
 /** Sessions overlapping [from, to). */
-export async function listSessions(db: Db, from: string, to: string): Promise<AgendaSession[]> {
+export async function listSessions(db: Db, userId: string, from: string, to: string): Promise<AgendaSession[]> {
+  return (await db.prepare(`${AGENDA_SELECT} WHERE t.user_id = ? AND s.start_at < ? AND s.end_at > ? ORDER BY s.start_at`)
+    .bind(userId, to, from).all<AgendaSession>()).results;
+}
+
+/**
+ * Planned sessions that ended without being marked done or skipped, for open tasks,
+ * within the last `days` days. These are what a student needs to recover from.
+ */
+export async function listMissedSessions(db: Db, userId: string, now: string, days = 14): Promise<AgendaSession[]> {
+  const since = new Date(Date.parse(now) - days * 86_400_000).toISOString();
   return (await db.prepare(
-    `SELECT s.*, t.title AS task_title, t.type AS task_type, t.status AS task_status, t.course_id,
-            c.name AS course_name, c.color AS course_color
-     FROM study_sessions s JOIN tasks t ON t.id = s.task_id LEFT JOIN courses c ON c.id = t.course_id
-     WHERE s.start_at < ? AND s.end_at > ? ORDER BY s.start_at`,
-  ).bind(to, from).all<AgendaSession>()).results;
+    `${AGENDA_SELECT} WHERE t.user_id = ? AND s.status = 'planned' AND s.end_at <= ? AND s.end_at > ?
+       AND t.status IN ('todo', 'in_progress') ORDER BY s.start_at`,
+  ).bind(userId, now, since).all<AgendaSession>()).results;
 }
 
 export interface SplitInput { first_start: string; chunk_minutes: number; every_days: number; total_minutes?: number }
@@ -123,8 +142,8 @@ export function parseSplitInput(body: unknown): SplitInput {
  * Plans the task's unscheduled remaining effort (or `total_minutes`) as sessions of at
  * most `chunk_minutes`, one per `every_days` days at the same local time as `first_start`.
  */
-export async function splitTask(db: Db, taskId: string, input: SplitInput, tz: string, now: string) {
-  const task = await getTask(db, taskId);
+export async function splitTask(db: Db, userId: string, taskId: string, input: SplitInput, tz: string, now: string) {
+  const task = await getTask(db, userId, taskId);
   const sessions = (await db.prepare('SELECT * FROM study_sessions WHERE task_id = ?').bind(taskId).all<StudySession>()).results;
   const total = input.total_minutes ?? taskProgress(task, sessions, now).unscheduled;
   if (!total) throw new ValidationError('total_minutes', 'task has no unscheduled estimated effort; give total_minutes');

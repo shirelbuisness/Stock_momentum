@@ -12,12 +12,23 @@ export interface AgendaSession extends StudySession {
   task_title: string; task_type: string; task_status: string;
   course_id: string | null; course_name: string | null; course_color: string | null;
 }
+export interface Me { timezone: string; week_start: number; email: string | null; sync_configured: boolean }
+export interface Suggestion {
+  task_id: string; title: string; course_id: string | null; minutes: number;
+  per_day: number | null; days_left: number | null; reason: 'overdue' | 'deadline' | 'priority' | 'no_deadline';
+}
+export interface CourseBalance {
+  course_id: string | null; open_tasks: number; remaining_minutes: number; due_next_7d_minutes: number;
+  planned_next_7d_minutes: number; done_last_7d_minutes: number; last_studied_at: string | null; neglected: boolean;
+}
 export interface Overview {
-  now: string; today: string;
+  now: string; today: string; timezone: string;
+  suggestions: Suggestion[]; courses: CourseBalance[]; missed: AgendaSession[];
   buckets: Record<'overdue' | 'today' | 'week' | 'later' | 'none', TaskRow[]>;
   workload: {
     open_tasks: number; remaining_minutes: number; unestimated_tasks: number;
     scheduled_next_7d_minutes: number; due_next_7d_unscheduled_minutes: number;
+    required_daily_minutes: number; planned_today_minutes: number;
     at_risk: { id: string; title: string; due_at: string; unscheduled: number }[];
   };
   agenda: AgendaSession[];
@@ -47,6 +58,8 @@ async function req<T>(method: string, path: string, body?: unknown): Promise<T> 
 }
 
 export const api = {
+  me: () => req<Me>('GET', '/api/me'),
+  updateMe: (b: Partial<Pick<Me, 'timezone' | 'week_start'>>) => req<Me>('PATCH', '/api/me', b),
   overview: () => req<Overview>('GET', '/api/overview'),
   courses: () => req<Course[]>('GET', '/api/courses'),
   createCourse: (b: Partial<Course>) => req<Course>('POST', '/api/courses', b),

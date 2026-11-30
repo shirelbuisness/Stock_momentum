@@ -10,28 +10,38 @@ const PALETTE = ['#4f6bed', '#d9534f', '#2e9d5b', '#e08e0b', '#8a4fd8', '#13a3b5
 export function CoursesView({ ctx }: { ctx: AppCtx }) {
   const [name, setName] = useState('');
   const [code, setCode] = useState('');
+  const [inst, setInst] = useState('');
   const [color, setColor] = useState(PALETTE[ctx.courses.length % PALETTE.length]!);
   const act = (fn: () => Promise<unknown>) => fn().then(ctx.refresh).catch(ctx.reportError);
+  const val = (e: Event) => (e.target as HTMLInputElement).value;
   return (
     <section>
-      <form class="inline-form" onSubmit={(e) => { e.preventDefault(); act(async () => { await api.createCourse({ name, code: code || null, color, institution: 'TAU' }); setName(''); setCode(''); }); }}>
-        <input placeholder="Course name" value={name} onInput={(e) => setName((e.target as HTMLInputElement).value)} required />
-        <input placeholder="Course number (optional)" value={code} onInput={(e) => setCode((e.target as HTMLInputElement).value)} />
-        <input type="color" value={color} onInput={(e) => setColor((e.target as HTMLInputElement).value)} aria-label="Color" />
+      <form class="inline-form" onSubmit={(e) => {
+        e.preventDefault();
+        act(async () => {
+          await api.createCourse({ name, code: code || null, institution: inst || null, color });
+          setName(''); setCode(''); setColor(PALETTE[(ctx.courses.length + 1) % PALETTE.length]!);
+        });
+      }}>
+        <input placeholder="Course name" dir="auto" value={name} onInput={(e) => setName(val(e))} required aria-label="Course name" />
+        <input placeholder="Code (optional)" dir="auto" value={code} onInput={(e) => setCode(val(e))} aria-label="Course code" />
+        <input placeholder="Institution (optional)" dir="auto" value={inst} onInput={(e) => setInst(val(e))} aria-label="Institution" />
+        <input type="color" value={color} onInput={(e) => setColor(val(e))} aria-label="Color" />
         <button class="primary" type="submit">Add course</button>
       </form>
       <ul class="plain courses">
         {ctx.courses.map((c) => (
           <li key={c.id}>
-            <input type="color" value={c.color} aria-label="Color" onChange={(e) => act(() => api.updateCourse(c.id, { color: (e.target as HTMLInputElement).value }))} />
-            <input value={c.name} aria-label="Name" onChange={(e) => act(() => api.updateCourse(c.id, { name: (e.target as HTMLInputElement).value }))} />
-            <input value={c.code ?? ''} placeholder="number" aria-label="Course number" onChange={(e) => act(() => api.updateCourse(c.id, { code: (e.target as HTMLInputElement).value || null }))} />
+            <input type="color" value={c.color} aria-label={`Color of ${c.name}`} onChange={(e) => act(() => api.updateCourse(c.id, { color: val(e) }))} />
+            <input value={c.name} dir="auto" aria-label="Name" onChange={(e) => act(() => api.updateCourse(c.id, { name: val(e) }))} />
+            <input value={c.code ?? ''} dir="auto" placeholder="code" aria-label="Course code" onChange={(e) => act(() => api.updateCourse(c.id, { code: val(e) || null }))} />
+            <input value={c.institution ?? ''} dir="auto" placeholder="institution" aria-label="Institution" onChange={(e) => act(() => api.updateCourse(c.id, { institution: val(e) || null }))} />
             <button class="small" onClick={() => act(() => api.updateCourse(c.id, { archived: 1 }))}>Archive</button>
             <button class="small danger" onClick={() => { if (confirm(`Delete course “${c.name}”? Its tasks are kept without a course.`)) act(() => api.deleteCourse(c.id)); }}>Delete</button>
           </li>
         ))}
       </ul>
-      {ctx.courses.length === 0 && <p class="muted">No courses yet.</p>}
+      {ctx.courses.length === 0 && <p class="muted">No courses yet. Courses are optional; tasks work without one.</p>}
     </section>
   );
 }
@@ -106,24 +116,58 @@ export function RecurringView({ ctx }: { ctx: AppCtx }) {
   );
 }
 
-export function SyncView({ ctx }: { ctx: AppCtx }) {
+export function SettingsView({ ctx }: { ctx: AppCtx }) {
   const [runs, setRuns] = useState<SyncRun[] | null>(null);
+  const [tz, setTz] = useState(ctx.me?.timezone ?? '');
+  useEffect(() => { setTz(ctx.me?.timezone ?? ''); }, [ctx.me?.timezone]);
   useEffect(() => { api.syncRuns().then(setRuns).catch(ctx.reportError); }, [ctx.version]);
+  const deviceTz = Intl.DateTimeFormat().resolvedOptions().timeZone;
+  const zones: string[] = (Intl as unknown as { supportedValuesOf?: (k: string) => string[] }).supportedValuesOf?.('timeZone') ?? [];
+  const save = (b: Parameters<typeof api.updateMe>[0]) => api.updateMe(b).then((m) => { ctx.setMe(m); ctx.refresh(); }).catch(ctx.reportError);
+  if (!ctx.me) return <p class="muted">Loading…</p>;
   return (
-    <section>
-      <div class="card note">
-        <p><strong>Moodle is not connected yet.</strong> Access has not been proven with a real account. The planned first connection is TAU Moodle's calendar export (deadlines only), stored as a server-side secret. See <code>docs/moodle-feasibility.md</code>.</p>
-      </div>
-      <button onClick={() => api.syncNow().then(ctx.refresh).catch(ctx.reportError)}>Sync now</button>
-      <h3>Recent runs</h3>
-      {!runs ? <p class="muted">Loading…</p> : runs.length === 0 ? <p class="muted">No sync has ever run.</p> : (
-        <table>
-          <thead><tr><th>Started</th><th>Status</th><th>Seen</th><th>New</th><th>Updated</th><th>Missing</th><th>Conflicts</th><th>Error</th></tr></thead>
-          <tbody>{runs.map((r) => (
-            <tr key={r.id}><td>{fmtDateTime(r.started_at)}</td><td>{r.status}</td><td>{r.seen}</td><td>{r.created}</td><td>{r.updated}</td><td>{r.missing}</td><td>{r.conflicts}</td><td>{r.error ?? ''}</td></tr>
-          ))}</tbody>
-        </table>
-      )}
+    <section class="settings">
+      <section class="card">
+        <h3>Time</h3>
+        <form class="inline-form" onSubmit={(e) => { e.preventDefault(); save({ timezone: tz }); }}>
+          <label class="stack">Timezone
+            <input list="tz-list" value={tz} onInput={(e) => setTz((e.target as HTMLInputElement).value)} />
+          </label>
+          <datalist id="tz-list">{zones.map((z) => <option key={z} value={z} />)}</datalist>
+          <button type="submit" disabled={tz === ctx.me.timezone}>Save</button>
+          {deviceTz !== ctx.me.timezone && <button type="button" onClick={() => save({ timezone: deviceTz })}>Use this device's ({deviceTz})</button>}
+        </form>
+        <p class="muted small">Deadlines, “today” and recurring times are calculated in this timezone on every device.</p>
+        <label class="stack">Week starts on
+          <select value={ctx.me.week_start} onChange={(e) => save({ week_start: Number((e.target as HTMLSelectElement).value) })}>
+            {WEEKDAYS.map((d, i) => <option key={d} value={i}>{d}</option>)}
+          </select>
+        </label>
+      </section>
+      <section class="card">
+        <h3>Your data</h3>
+        <p class="muted small">Downloads work in any browser. The calendar file imports into Google Calendar, Outlook, Apple Calendar and others; it is a snapshot, so download it again after changes.</p>
+        <div class="actions">
+          <a class="button" href="/api/export.ics" download>Download calendar (.ics)</a>
+          <a class="button" href="/api/export.json" download>Download full backup (.json)</a>
+        </div>
+      </section>
+      <section class="card">
+        <h3>Learning-platform connections</h3>
+        {ctx.me.sync_configured
+          ? <button onClick={() => api.syncNow().then(ctx.refresh).catch(ctx.reportError)}>Sync now</button>
+          : <p class="muted small">No platform is connected. Everything works manually; connections (e.g. Moodle calendar export) are optional and not yet available to configure here. See <code>docs/moodle-feasibility.md</code>.</p>}
+        {runs && runs.length > 0 && (
+          <div class="table-wrap">
+            <table>
+              <thead><tr><th>Started</th><th>Status</th><th>Seen</th><th>New</th><th>Updated</th><th>Missing</th><th>Conflicts</th><th>Error</th></tr></thead>
+              <tbody>{runs.map((r) => (
+                <tr key={r.id}><td>{fmtDateTime(r.started_at)}</td><td>{r.status}</td><td>{r.seen}</td><td>{r.created}</td><td>{r.updated}</td><td>{r.missing}</td><td>{r.conflicts}</td><td>{r.error ?? ''}</td></tr>
+              ))}</tbody>
+            </table>
+          </div>
+        )}
+      </section>
     </section>
   );
 }

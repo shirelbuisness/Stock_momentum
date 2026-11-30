@@ -66,6 +66,7 @@ export interface StudySession {
 
 export interface RecurrenceRule {
   id: string;
+  user_id: string;
   title: string;
   course_id: string | null;
   type: TaskType;

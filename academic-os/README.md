@@ -8,10 +8,13 @@ A personal academic planning system: courses, tasks, scheduled study sessions, r
 
 | Area | State |
 |---|---|
-| Courses, tasks, sessions, recurrence: model, migrations, API, UI | Working. Tested in unit tests and end-to-end in the local Workers runtime |
-| Integration boundary (`SourceAdapter` → three-way merge, tombstones, missing flags, sync log) | Working, tested with hand-written fixtures |
-| Moodle iCal adapter | Written and tested against a generic RFC 5545 fixture. **Not verified on TAU data**, and off until `MOODLE_ICAL_URL` is set |
-| Files (R2), PWA/offline, Moodle REST, visual design | Not started |
+| Courses (manual, any institution or none), tasks, sessions, recurrence | Working; unit, API and browser tests |
+| Per-user workspaces (`users` + owner on every row, enforced in every query) | Working; cross-user isolation tests |
+| "Today": quick add, suggested focus, pace needed per day, missed-session recovery, course balance | Working, rule-based and transparent |
+| Export: full JSON backup, `.ics` calendar file | Working (standard downloads) |
+| Integration boundary (`SourceAdapter` → three-way merge) | Working, tested with hand-written fixtures |
+| Moodle iCal adapter | Written, **not verified on real data**, off unless configured |
+| Public sign-up, per-user integration credentials, file storage, offline/PWA, visual design | Not started (see "Before going public") |
 
 ## Architecture
 
@@ -31,7 +34,7 @@ Key rules:
 - **Task ≠ session.** A task has an estimate. Sessions are time blocks for doing it. Remaining effort = estimate − done sessions (actual minutes if recorded), and unscheduled = remaining − future planned sessions. Completing a task skips its future planned sessions.
 - **Recurrence** creates real, individual task rows (plus a planned session when a time is set) only 21 days ahead. It never backfills the past and is idempotent through a unique `(rule, date)` index. Editing or deleting a rule regenerates or removes only occurrences you have not touched.
 - **Sync ownership.** Moodle owns title, type, deadline, link, description and course. You own status, priority, estimate, notes, sessions and files. Each Moodle-owned field gets a three-way merge: if you didn't change it, it follows Moodle; if you did, your value stays and a conflict is recorded. Items missing upstream are flagged, never deleted. Tasks you delete are never resurrected.
-- Times are stored as UTC instants. Recurrence uses local dates in `Asia/Jerusalem`, so DST is handled.
+- Times are stored as UTC instants. Recurrence and "today" use local dates in each user's own timezone, so DST is handled.
 
 ### Why Cloudflare
 
@@ -61,10 +64,29 @@ npm run check                           # typecheck + tests + build + deploy dry
 1. Run `npx wrangler login`, then `npx wrangler d1 create academic-os`, and put the printed id into `wrangler.jsonc`.
 2. Run `npm run db:migrate:remote`, then `npm run deploy`.
 3. In Cloudflare Zero Trust, create a self-hosted Access application for the Worker's custom domain, with a policy that allows only your e-mail. Put its AUD tag and team domain into `ACCESS_AUD` and `ACCESS_TEAM_DOMAIN` and your address into `ALLOWED_EMAILS` (Worker variables). All three are required: without them, the API returns 503. `workers_dev` is off, so the only route in is the Access-protected one.
-4. Only after the Moodle probe passes: run `npx wrangler secret put MOODLE_ICAL_URL`.
+4. Only after the Moodle probe passes: set `MOODLE_SOURCE` and `MOODLE_OWNER_EMAIL`, then run `npx wrangler secret put MOODLE_ICAL_URL`.
 5. Backups: D1 Time Travel, plus `npx wrangler d1 export academic-os --remote --output backup.sql` whenever you want an offline copy.
 
-## iPad and phone (planned, honest limits)
+## Devices
 
-- The app is a responsive web app. Add it to the Home Screen on iPad and iPhone.
-- iOS does not let a web app (or any app, without the user acting) write into the Files app in the background. The cloud can collect files while the iPad is offline, once file access exists (see feasibility). Getting them into Files is always a user action: tap a course's **Download all** to get a zip, then save to Files, where it unzips into a folder for that course. An iOS Shortcut can automate the "save to folder" step, but you still start it.
+A responsive web app: standard HTML, CSS and JS only, with no platform-specific APIs.
+
+| Level | What it covers |
+|---|---|
+| **Verified by automated tests** | Server logic, data isolation, migrations (unit and API tests); one keyboard-only flow (open a task, focus trap, Escape returns focus); `.ics`/`.json` downloads; recovery action. Run in Chromium against the local Workers runtime. |
+| **Simulated only** (Chromium device emulation, `scratchpad` audit) | No horizontal overflow and touch targets ≥ 32 px on 320 px phone, iPhone 13, Pixel 7, 768 px tablet portrait, iPad Pro 11 / Galaxy Tab S4 landscape, 600/900 px intermediate, 1366 and 1920 desktop, for every view and the task dialog. |
+| **Not tested** | Real Safari/WebKit and Firefox engines, real iOS/iPadOS/Android/ChromeOS devices, on-screen keyboards, screen readers, browser zoom at 200%, the native date/time pickers on each platform. |
+
+Files: the server has no file storage yet. Tasks hold links. Exports are plain downloads, which every browser saves to its normal download location. A web app cannot write into a device's file system in the background on any platform, so a future "download course files" feature will also be a user-started download, for example a zip per course.
+
+## Before going public (multi-user prerequisites)
+
+Already in place: an owner on every row; ownership checked in every query, including child rows through their task; per-user timezone and week start; the identity provider's `sub` as the stable key (not the e-mail); import links keyed per user.
+
+Still needed:
+1. **Sign-up and account lifecycle.** Today, access is Cloudflare Access plus `ALLOWED_EMAILS`. A public product needs its own auth provider, account deletion that removes all of a user's data (rows cascade from `users`), and data export (exists).
+2. **Per-user integration credentials.** The interim Moodle setting is a single deployment-wide secret bound to `MOODLE_OWNER_EMAIL`. Per-user calendar-export URLs or tokens must be stored encrypted (e.g. AES-GCM with a Worker-secret key), never returned to the client, and revocable.
+3. **Rate limits and quotas** per user (Workers/D1 free-tier limits are shared by all users).
+4. **Concurrent edits from two devices** are last-write-wins. Add optimistic concurrency (`updated_at` check, 409 on conflict) before real multi-device use.
+5. **`tasks.source` only allows `manual`/`moodle`** (a CHECK constraint). A second platform needs a table rebuild migration to a neutral `imported` value; the platform itself is already recorded in `external_links.source`.
+6. **Backups**: D1 Time Travel plus the JSON export. Add a scheduled off-platform export before real data matters.

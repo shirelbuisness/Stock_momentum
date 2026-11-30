@@ -10,6 +10,7 @@ export interface ExternalCourse {
   externalId: string;
   name: string;
   code?: string | null;
+  institution?: string | null;
 }
 
 export interface ExternalItem {
@@ -24,7 +25,7 @@ export interface ExternalItem {
 }
 
 export interface SourceSnapshot {
-  /** e.g. "moodle:tau:2026" — one Moodle site per academic year at TAU. */
+  /** Platform + site + term, e.g. "moodle:example-university:2026". Scoped per user in external_links. */
   source: string;
   items: ExternalItem[];
   /**

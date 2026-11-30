@@ -15,11 +15,18 @@ class Stmt implements DbStatement {
   runSync() { this.prep().run(...this.params()); }
 }
 
-export function createTestDb(): Db & { raw: DatabaseSync } {
+const MIGRATIONS = join(import.meta.dirname, '..', 'migrations');
+export const migrationFiles = () => readdirSync(MIGRATIONS).filter((f) => f.endsWith('.sql')).sort();
+export const applyMigration = (raw: DatabaseSync, file: string) => raw.exec(readFileSync(join(MIGRATIONS, file), 'utf8'));
+
+/** `upTo` (a migration file name) stops after that migration, to test upgrades of old data. */
+export function createTestDb(upTo?: string): Db & { raw: DatabaseSync } {
   const raw = new DatabaseSync(':memory:');
   raw.exec('PRAGMA foreign_keys = ON;');
-  const dir = join(import.meta.dirname, '..', 'migrations');
-  for (const f of readdirSync(dir).filter((f) => f.endsWith('.sql')).sort()) raw.exec(readFileSync(join(dir, f), 'utf8'));
+  for (const f of migrationFiles()) {
+    applyMigration(raw, f);
+    if (f === upTo) break;
+  }
   return {
     raw,
     prepare: (sql: string) => new Stmt(raw, sql),
