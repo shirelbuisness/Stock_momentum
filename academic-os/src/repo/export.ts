@@ -11,7 +11,7 @@ export async function exportWorkspace(db: Db, userId: string, now: string) {
     version: 1,
     exported_at: now,
     settings: {
-      timezone: user.timezone, week_start: user.week_start, daily_study_minutes: user.daily_study_minutes, auto_plan: user.auto_plan,
+      timezone: user.timezone, week_start: user.week_start, daily_study_minutes: user.daily_study_minutes, auto_plan: user.auto_plan, reminder_hour: user.reminder_hour,
     },
     courses: await q<Course>('SELECT * FROM courses WHERE user_id = ? ORDER BY created_at'),
     tasks: await q<Task>('SELECT * FROM tasks WHERE user_id = ? ORDER BY created_at'),

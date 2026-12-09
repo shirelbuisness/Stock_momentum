@@ -1,6 +1,6 @@
 # Academic OS Handoff — Next Session
 
-**Status:** Foundation + Core 3 (learning layer) + Core 4 (auto-planning) + Core 5.1 (quizzes from notes) + 5.2 (semester import) + 5.3 (phone reminders) built. 164 tests passing.  
+**Status:** Foundation + Core 3 (learning layer) + Core 4 (auto-planning) + Core 5.1 (quizzes from notes) + 5.2 (semester import) + 5.3 (phone reminders) built, with API-level tests for every Core 3–5 route. 173 tests passing.  
 **Branch:** foundation on `claude/academic-os-foundation-c7qjvh`; Core 3 + 4 in PR #2 from `claude/project-thread-4me4ws`  
 **Date:** 2026-12-09  
 **Next:** Shilly tries it on one real course; then the Moodle probe on real TAU data (see section 6)
@@ -61,6 +61,12 @@ Order agreed with Shilly: 1 quizzes from notes, 2 semester import, 3 phone remin
 - Config: `VAPID_PUBLIC_KEY`, `VAPID_SUBJECT` (vars), `VAPID_PRIVATE_KEY` (secret).
 - Verified: 8 tests; browser: card, permission, service worker registered, a push delivered through Chrome DevTools shows the right notification; workerd: `__scheduled` run claimed the day, built the reminder, sent it, FCM answered 410 for the fake token (so it accepted our VAPID + encryption) and the device was removed.
 - **Not verified:** a real phone (Android Chrome, iPhone home-screen app), tapping the notification, Firefox/Safari push services.
+
+**5.4 API tests: done** (`test/core34-api.test.ts`; Core 5 routes are covered in their own files)
+- Every Core 3/4 route through `handleApi`: status codes (201/200/400/404/405/409/428), every topic route refuses another user's topic (404), lists never leak, rating validation, review completion, prerequisite loops/self-links, task-topic linking, study-window validation, auto-plan (no overlaps even with overlapping windows, inside study hours, ≤ daily budget, re-plan replaces instead of adding), `auto_plan` type check.
+- Mutation-checked: weakening two assertions made the tests fail, so they test what they claim.
+
+**Before deploying Core 5:** run `npm run db:migrate:remote` (0007–0009), set `ANTHROPIC_API_KEY`, the three `VAPID_*` values, and note the cron is now hourly.
 
 ## 1. What We're Building
 

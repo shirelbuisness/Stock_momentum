@@ -209,6 +209,17 @@ describe('daily reminder', () => {
     expect(await sendDueReminders(db, cfg, '2026-12-02T13:17:00.000Z')).toEqual({ users: 0, sent: 0 });
   });
 
+  it('keeps a device through a few failures and drops it after five in a row', async () => {
+    const api = client(db, alice, { push: { ...push, fetchFn: pushService(500).fetchFn } });
+    await api('POST', '/api/push/subscriptions', (await fakeBrowser()).subscription);
+    for (let i = 1; i <= 4; i++) {
+      expect((await api('POST', '/api/push/test', {})).body).toEqual({ sent: 0, failed: 1 });
+      expect((await api('GET', '/api/push/devices')).body).toEqual({ devices: 1 });
+    }
+    await api('POST', '/api/push/test', {});
+    expect((await api('GET', '/api/push/devices')).body).toEqual({ devices: 0 });
+  });
+
   it('"send a test" reports missing setup and devices plainly', async () => {
     expect((await client(db, alice)('POST', '/api/push/test', {})).body).toMatchObject({ code: 'push_not_configured' });
     const api = client(db, alice, { push: { ...push, fetchFn: pushService().fetchFn } });
