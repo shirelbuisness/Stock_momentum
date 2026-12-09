@@ -1,5 +1,5 @@
 import type { StudyWindow, Topic, TopicRating } from '../../src/domain/types';
-import type { Course, RecurrenceRule, StudySession, SyncRun, Task, TaskFile } from '../../src/domain/types';
+import type { Course, RecurrenceRule, StudySession, SyncRun, Task, TaskFile, TaskType } from '../../src/domain/types';
 
 export interface Progress {
   estimated: number | null; done: number; remaining: number | null;
@@ -15,7 +15,7 @@ export interface AgendaSession extends StudySession {
 }
 export interface Me {
   timezone: string; week_start: number; daily_study_minutes: number; email: string | null; version: number; auto_plan: boolean;
-  integrations_available: boolean; quizzes_available: boolean; is_legacy_owner: boolean;
+  integrations_available: boolean; ai_available: boolean; is_legacy_owner: boolean;
 }
 export interface Suggestion {
   task_id: string; title: string; course_id: string | null; minutes: number;
@@ -72,6 +72,18 @@ export interface QuizResult {
   results: { question_id: string; choice: number; correct: boolean; answer_index: number; explanation: string | null }[];
   topics: { topic_id: string; name: string; correct: number; total: number; rating: number; mastery: number | null; next_review_on: string | null }[];
 }
+
+export interface PreviewAssessment {
+  title: string; kind: string; type: TaskType; due_date: string | null; due_time: string | null; weight_percent: number | null;
+  estimated_minutes: number | null; topics: string[]; duplicate: boolean; include: boolean;
+}
+export interface SemesterPreview {
+  course: { id: string | null; name: string; code: string | null; institution: string | null };
+  topics: { name: string; week: number | null; exists: boolean }[];
+  assessments: PreviewAssessment[];
+  warnings: string[];
+}
+export interface ImportResult { course_id: string; topics_created: number; tasks_created: number; skipped_duplicates: number }
 
 export class ApiError extends Error {
   constructor(public status: number, message: string, public field?: string) { super(message); }
@@ -160,6 +172,10 @@ export const api = {
   topicQuiz: (topicId: string) => req<QuizQuestion[]>('GET', `/api/topics/${topicId}/quiz`),
   answerQuiz: (b: { answers: { question_id: string; choice: number }[]; task_id?: string }) =>
     req<QuizResult>('POST', '/api/quiz-answers', b),
+  previewSyllabus: (b: { course_id: string | null; text?: string; pdf_base64?: string }) =>
+    req<SemesterPreview>('POST', '/api/import/syllabus', b),
+  applyImport: (b: { course: SemesterPreview['course']; topics: { name: string }[]; assessments: PreviewAssessment[] }) =>
+    req<ImportResult>('POST', '/api/import/apply', b),
   syncRuns: () => req<SyncRun[]>('GET', '/api/sync/runs'),
   legacyStatus: () => req<LegacyStatus>('GET', '/api/admin/legacy'),
   claimLegacy: () => req<LegacyStatus>('POST', '/api/admin/legacy/claim'),

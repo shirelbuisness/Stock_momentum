@@ -1,3 +1,4 @@
+import { SemesterImport } from './import';
 import { useEffect, useState } from 'preact/hooks';
 import { TASK_TYPES, type RecurrenceRule, type SyncRun, type TaskType } from '../../src/domain/types';
 import { api, type Integration, type LegacyStatus } from './api';
@@ -43,6 +44,7 @@ export function CoursesView({ ctx }: { ctx: AppCtx }) {
         ))}
       </ul>
       {ctx.courses.length === 0 && <p class="muted">No courses yet. Courses are optional; tasks work without one.</p>}
+      <SemesterImport ctx={ctx} />
     </section>
   );
 }

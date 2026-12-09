@@ -25,7 +25,8 @@ import { autoPlan, listWindows, setWindows } from '../repo/planner';
 import {
   createQuizFromNotes, deleteQuiz, getQuiz, listQuizzes, parseAnswers, parseQuizSource, submitAnswers, topicQuiz,
 } from '../repo/quizzes';
-import type { QuizWriter } from '../ai/quiz-writer';
+import type { AiService } from '../ai/service';
+import { applySemester, parseApply, parseSyllabusSource, previewSemester } from '../repo/semester-import';
 import type { KeyRing } from '../sync/secrets';
 import { syncUserIntegrations, type FeedConfig } from '../sync/integrations';
 
@@ -41,8 +42,8 @@ export interface ApiContext {
   /** Calendar hosts this deployment trusts (ICAL_ALLOWED_HOSTS). Empty = feeds disabled. */
   icalAllowedHosts: string[];
   fetchFn?: typeof fetch;
-  /** Writes quizzes from notes (Claude); null when ANTHROPIC_API_KEY is not configured. */
-  quizWriter?: QuizWriter | null;
+  /** Claude (quizzes, syllabus import); null when ANTHROPIC_API_KEY is not configured. */
+  ai?: AiService | null;
 }
 
 type Handler = (ctx: ApiContext, req: Request, params: Record<string, string>, url: URL) => Promise<unknown>;
@@ -63,7 +64,7 @@ const me = (c: ApiContext, u: User = c.user) => ({
   timezone: u.timezone, week_start: u.week_start, daily_study_minutes: u.daily_study_minutes,
   email: u.email, version: u.version, auto_plan: u.auto_plan === 1,
   integrations_available: !!c.ring,
-  quizzes_available: !!c.quizWriter,
+  ai_available: !!c.ai,
   is_legacy_owner: isLegacyOwner(u.email, c.legacyOwnerEmail),
 });
 
@@ -207,10 +208,13 @@ const json = (data: unknown, status = 200) =>
 
 route('GET', '/api/quizzes', (c, _r, _p, u) => listQuizzes(c.db, uid(c), { course_id: u.searchParams.get('course_id') ?? undefined }));
 route('POST', '/api/quizzes', async (c, r) =>
-  createQuizFromNotes(c.db, uid(c), c.quizWriter ?? null, parseQuizSource(await body(r)), tz(c), c.now()));
+  createQuizFromNotes(c.db, uid(c), c.ai ?? null, parseQuizSource(await body(r)), tz(c), c.now()));
 route('GET', '/api/quizzes/:id', (c, _r, p) => getQuiz(c.db, uid(c), p.id!));
 route('DELETE', '/api/quizzes/:id', async (c, _r, p) => { await deleteQuiz(c.db, uid(c), p.id!); return { ok: true }; });
 route('POST', '/api/quiz-answers', async (c, r) => submitAnswers(c.db, uid(c), parseAnswers(await body(r)), tz(c), c.now()));
+route('POST', '/api/import/syllabus', async (c, r) =>
+  previewSemester(c.db, uid(c), c.ai ?? null, parseSyllabusSource(await body(r)), tz(c), c.now()));
+route('POST', '/api/import/apply', async (c, r) => applySemester(c.db, uid(c), parseApply(await body(r)), tz(c), c.now()));
 route('GET', '/api/topics/:id/quiz', (c, _r, p) => topicQuiz(c.db, uid(c), p.id!));
 
 export async function handleApi(ctx: ApiContext, req: Request): Promise<Response> {
@@ -224,7 +228,7 @@ export async function handleApi(ctx: ApiContext, req: Request): Promise<Response
     try {
       const out = await h(ctx, req, m.groups ?? {}, url);
       if (out instanceof Response) return out;
-      const created = req.method === 'POST' && !/\/(sync\/run|claim|plan\/auto|quiz-answers)$/.test(url.pathname);
+      const created = req.method === 'POST' && !/\/(sync\/run|claim|plan\/auto|quiz-answers|import\/syllabus)$/.test(url.pathname);
       return json(out, created ? 201 : 200);
     } catch (e) {
       if (e instanceof ValidationError) return json({ error: e.message, field: e.field }, 400);

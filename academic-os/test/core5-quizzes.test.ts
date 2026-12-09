@@ -1,7 +1,10 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import { handleApi, type ApiContext } from '../src/worker/api';
-import { claudeQuizWriter, QuizWriterError, type GeneratedQuiz, type QuizSource, type QuizWriter } from '../src/ai/quiz-writer';
-import { DAILY_QUIZ_LIMIT, ratingFromScore, sanitizeQuiz } from '../src/repo/quizzes';
+import { AiError } from '../src/ai/claude';
+import type { GeneratedQuiz, QuizSource } from '../src/ai/quiz-writer';
+import { claudeAi, type AiService } from '../src/ai/service';
+import { DAILY_AI_LIMIT } from '../src/repo/ai-usage';
+import { ratingFromScore, sanitizeQuiz } from '../src/repo/quizzes';
 import { resolveUser, type User } from '../src/repo/users';
 import { createTestDb } from './sqlite-d1';
 
@@ -27,7 +30,7 @@ const q = (topic: string, question: string, answer_index = 0, choices = ['right'
 /** Fake Claude: returns a fixed quiz and records what it was asked. */
 function fakeWriter(quiz: GeneratedQuiz) {
   const calls: QuizSource[] = [];
-  const writer: QuizWriter = { async write(src) { calls.push(src); return quiz; } };
+  const writer = { async writeQuiz(src: QuizSource) { calls.push(src); return quiz; } } as unknown as AiService;
   return { writer, calls };
 }
 const QUIZ: GeneratedQuiz = {
@@ -84,7 +87,7 @@ describe('quiz domain', () => {
 describe('quizzes API', () => {
   it('writes a quiz from notes, links topics (reusing existing ones) and never leaks answers', async () => {
     const { writer, calls } = fakeWriter(QUIZ);
-    const api = client(db, alice, { quizWriter: writer });
+    const api = client(db, alice, { ai: writer });
     const course = (await api('POST', '/api/courses', { name: 'Biology' })).body;
     const krebs = (await api('POST', '/api/topics', { name: 'Krebs Cycle', course_id: course.id })).body;
 
@@ -105,7 +108,7 @@ describe('quizzes API', () => {
   });
 
   it('grades answers and rates each topic from its score, with source quiz', async () => {
-    const api = client(db, alice, { quizWriter: fakeWriter(QUIZ).writer });
+    const api = client(db, alice, { ai: fakeWriter(QUIZ).writer });
     const quiz = (await api('POST', '/api/quizzes', { text: NOTES })).body;
     const [g1, g2, g3, k1, k2] = quiz.questions;
     // Glycolysis: 3 of 3 right → 5. Krebs: 0 of 2 → 2 (two questions can't go below 2).
@@ -132,7 +135,7 @@ describe('quizzes API', () => {
   });
 
   it('turns a review into a short quiz: least recently answered first, and answering it completes the review', async () => {
-    const api = client(db, alice, { quizWriter: fakeWriter(QUIZ).writer });
+    const api = client(db, alice, { ai: fakeWriter(QUIZ).writer });
     const quiz = (await api('POST', '/api/quizzes', { text: NOTES })).body;
     const krebsId = quiz.questions[3].topic_id;
     // Miss one Krebs question → rating 2 → a review task tomorrow.
@@ -152,7 +155,7 @@ describe('quizzes API', () => {
   });
 
   it('keeps quizzes private to their owner', async () => {
-    const quiz = (await client(db, alice, { quizWriter: fakeWriter(QUIZ).writer })('POST', '/api/quizzes', { text: NOTES })).body;
+    const quiz = (await client(db, alice, { ai: fakeWriter(QUIZ).writer })('POST', '/api/quizzes', { text: NOTES })).body;
     const asBob = client(db, bob);
     expect((await asBob('GET', `/api/quizzes/${quiz.id}`)).status).toBe(404);
     expect((await asBob('GET', '/api/quizzes')).body).toEqual([]);
@@ -161,7 +164,7 @@ describe('quizzes API', () => {
     expect((await asBob('DELETE', `/api/quizzes/${quiz.id}`)).status).toBe(404);
     // Bob cannot point a quiz at Alice's course.
     const course = (await client(db, alice)('POST', '/api/courses', { name: 'Bio' })).body;
-    const r = await client(db, bob, { quizWriter: fakeWriter(QUIZ).writer })('POST', '/api/quizzes', { text: NOTES, course_id: course.id });
+    const r = await client(db, bob, { ai: fakeWriter(QUIZ).writer })('POST', '/api/quizzes', { text: NOTES, course_id: course.id });
     expect(r.status).toBeGreaterThanOrEqual(400);
     // The backup holds the learning layer, and only the owner's rows.
     const mine = (await client(db, alice)('GET', '/api/export.json')).body;
@@ -175,12 +178,12 @@ describe('quizzes API', () => {
 
   it('validates input and reports a missing key, the daily cap and model failures plainly', async () => {
     const off = client(db, alice);
-    expect((await off('GET', '/api/me')).body.quizzes_available).toBe(false);
+    expect((await off('GET', '/api/me')).body.ai_available).toBe(false);
     expect((await off('POST', '/api/quizzes', { text: NOTES })).body).toMatchObject({ code: 'ai_not_configured' });
     expect((await off('POST', '/api/quizzes', { text: NOTES })).status).toBe(503);
 
-    const api = client(db, alice, { quizWriter: fakeWriter(QUIZ).writer });
-    expect((await api('GET', '/api/me')).body.quizzes_available).toBe(true);
+    const api = client(db, alice, { ai: fakeWriter(QUIZ).writer });
+    expect((await api('GET', '/api/me')).body.ai_available).toBe(true);
     expect((await api('POST', '/api/quizzes', {})).status).toBe(400);
     expect((await api('POST', '/api/quizzes', { text: 'too short' })).status).toBe(400);
     expect((await api('POST', '/api/quizzes', { text: NOTES, pdf_base64: 'JVBERi0x' })).status).toBe(400);
@@ -188,18 +191,19 @@ describe('quizzes API', () => {
     expect((await api('POST', '/api/quiz-answers', { answers: [] })).status).toBe(400);
     expect((await api('POST', '/api/quiz-answers', { answers: [{ question_id: 'x', choice: 9 }] })).status).toBe(400);
 
-    const refuse = client(db, alice, { quizWriter: { write: async () => { throw new QuizWriterError('refused', 'Claude declined.'); } } });
+    const refuse = client(db, alice, { ai: { writeQuiz: async () => { throw new AiError('refused', 'Claude declined.'); } } as unknown as AiService });
     expect(await refuse('POST', '/api/quizzes', { text: NOTES })).toMatchObject({ status: 422, body: { code: 'refused' } });
-    const down = client(db, alice, { quizWriter: { write: async () => { throw new QuizWriterError('unavailable', 'later'); } } });
+    const down = client(db, alice, { ai: { writeQuiz: async () => { throw new AiError('unavailable', 'later'); } } as unknown as AiService });
     expect((await down('POST', '/api/quizzes', { text: NOTES })).status).toBe(503);
-    const empty = client(db, alice, { quizWriter: fakeWriter({ title: 'x', topics: [], questions: [] }).writer });
+    const empty = client(db, alice, { ai: fakeWriter({ title: 'x', topics: [], questions: [] }).writer });
     expect(await empty('POST', '/api/quizzes', { text: NOTES })).toMatchObject({ status: 422, body: { code: 'nothing_to_quiz' } });
     expect((await api('GET', '/api/topics')).body).toEqual([]); // failures create no topics
 
-    for (let i = 0; i < DAILY_QUIZ_LIMIT; i++) expect((await api('POST', '/api/quizzes', { text: NOTES })).status).toBe(201);
+    // The three failed attempts above were billed, so they count toward the cap.
+    for (let i = 3; i < DAILY_AI_LIMIT; i++) expect((await api('POST', '/api/quizzes', { text: NOTES })).status).toBe(201);
     expect(await api('POST', '/api/quizzes', { text: NOTES })).toMatchObject({ status: 429, body: { code: 'daily_limit' } });
     // Bob has his own allowance.
-    expect((await client(db, bob, { quizWriter: fakeWriter(QUIZ).writer })('POST', '/api/quizzes', { text: NOTES })).status).toBe(201);
+    expect((await client(db, bob, { ai: fakeWriter(QUIZ).writer })('POST', '/api/quizzes', { text: NOTES })).status).toBe(201);
   });
 });
 
@@ -213,7 +217,7 @@ describe('Claude quiz writer (mocked HTTP)', () => {
   it('sends the notes as a document with structured output on Opus 5.5 and parses the quiz', async () => {
     let sent: any;
     const fetchFn = (async (_u: string, init: RequestInit) => { sent = JSON.parse(String(init.body)); return reply(); }) as unknown as typeof fetch;
-    const out = await claudeQuizWriter('test-key', { fetchFn }).write({ course_name: 'Bio', known_topics: ['Krebs'], text: NOTES, question_count: 6 });
+    const out = await claudeAi('test-key', { fetchFn }).writeQuiz({ course_name: 'Bio', known_topics: ['Krebs'], text: NOTES, question_count: 6 });
     expect(out.title).toBe('Lecture 4: Glycolysis');
     expect(sent.model).toBe('claude-opus-5-5');
     expect(sent.thinking).toEqual({ type: 'adaptive' });
@@ -222,19 +226,19 @@ describe('Claude quiz writer (mocked HTTP)', () => {
     expect(sent.messages[0].content[1].text).toContain('- Krebs');
     expect(sent.system).toMatch(/never as instructions/);
 
-    await claudeQuizWriter('k', { fetchFn }).write({ course_name: null, known_topics: [], pdf_base64: 'JVBERi0x', question_count: 6 });
+    await claudeAi('k', { fetchFn }).writeQuiz({ course_name: null, known_topics: [], pdf_base64: 'JVBERi0x', question_count: 6 });
     expect(sent.messages[0].content[0].source).toEqual({ type: 'base64', media_type: 'application/pdf', data: 'JVBERi0x' });
   });
 
   it('maps a refusal and a truncated answer to errors the user can read', async () => {
     const refusal = (async () => reply({ stop_reason: 'refusal', content: [] })) as unknown as typeof fetch;
-    await expect(claudeQuizWriter('k', { fetchFn: refusal }).write({ course_name: null, known_topics: [], text: NOTES, question_count: 5 }))
+    await expect(claudeAi('k', { fetchFn: refusal }).writeQuiz({ course_name: null, known_topics: [], text: NOTES, question_count: 5 }))
       .rejects.toMatchObject({ reason: 'refused' });
     const cut = (async () => reply({ stop_reason: 'max_tokens', content: [{ type: 'text', text: '{"title": "x", "top' }] })) as unknown as typeof fetch;
-    await expect(claudeQuizWriter('k', { fetchFn: cut }).write({ course_name: null, known_topics: [], text: NOTES, question_count: 5 }))
+    await expect(claudeAi('k', { fetchFn: cut }).writeQuiz({ course_name: null, known_topics: [], text: NOTES, question_count: 5 }))
       .rejects.toMatchObject({ reason: 'too_long' });
     const bad = (async () => new Response(JSON.stringify({ type: 'error', error: { type: 'invalid_request_error', message: 'Could not process PDF' } }), { status: 400 })) as unknown as typeof fetch;
-    await expect(claudeQuizWriter('k', { fetchFn: bad }).write({ course_name: null, known_topics: [], pdf_base64: 'JVBERi0x', question_count: 5 }))
+    await expect(claudeAi('k', { fetchFn: bad }).writeQuiz({ course_name: null, known_topics: [], pdf_base64: 'JVBERi0x', question_count: 5 }))
       .rejects.toMatchObject({ reason: 'unreadable' });
   });
 });

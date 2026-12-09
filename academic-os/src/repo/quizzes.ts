@@ -1,6 +1,7 @@
 import { newId, type Db, type DbStatement } from '../db';
-import { QuizWriterError, type GeneratedQuiz, type QuizWriter } from '../ai/quiz-writer';
-import { localDate } from '../domain/time';
+import type { GeneratedQuiz } from '../ai/quiz-writer';
+import type { AiService } from '../ai/service';
+import { withAi } from './ai-usage';
 import { asObject, read, ValidationError } from '../domain/validate';
 import { assertOwnCourse, getCourse } from './courses';
 import { getTask } from './tasks';
@@ -10,8 +11,6 @@ import { HttpError, NotFoundError } from './util';
 // Quizzes are owned by user_id; questions are owned through their quiz, and every query
 // below joins quizzes and checks user_id.
 
-/** Each quiz is one paid Claude call: cap them per user per local day. */
-export const DAILY_QUIZ_LIMIT = 20;
 export const MAX_NOTES_CHARS = 200_000;
 /** About 10 MB of PDF. The API's own limit is 32 MB / 100 pages per request. */
 export const MAX_PDF_BASE64 = 14_000_000;
@@ -19,19 +18,23 @@ const MAX_TOPICS = 8;
 /** Questions served for one review quiz on a topic. */
 export const REVIEW_QUIZ_SIZE = 5;
 
-export function parseQuizSource(body: unknown) {
-  const o = asObject(body);
+/** The user's document: pasted text or a base64 PDF, exactly one of them. */
+export function readDocument(o: Record<string, unknown>) {
   const text = read.string(o, 'text', { max: MAX_NOTES_CHARS }) ?? null;
   const pdf = read.string(o, 'pdf_base64', { max: MAX_PDF_BASE64 }) ?? null;
-  if (!text === !pdf) throw new ValidationError('text', 'send either the notes as text or a PDF (one of them)');
-  if (text && text.length < 80) throw new ValidationError('text', 'is too short to quiz on (paste at least a paragraph)');
+  if (!text === !pdf) throw new ValidationError('text', 'send either the text or a PDF (one of them)');
+  if (text && text.length < 80) throw new ValidationError('text', 'is too short (paste at least a paragraph)');
   // "%PDF-" in base64. Also rejects data: URLs, which the client must strip.
   if (pdf && !pdf.startsWith('JVBERi')) throw new ValidationError('pdf_base64', 'must be a base64-encoded PDF');
+  return { text, pdf_base64: pdf };
+}
+
+export function parseQuizSource(body: unknown) {
+  const o = asObject(body);
   return {
     course_id: read.string(o, 'course_id', { max: 64 }) ?? null,
     title: read.string(o, 'title', { max: 200 }) ?? null,
-    text,
-    pdf_base64: pdf,
+    ...readDocument(o),
     question_count: read.int(o, 'question_count', { min: 3, max: 15 }) ?? 8,
   };
 }
@@ -65,7 +68,7 @@ const view = (q: QuestionRow): QuizQuestionView => ({
   question: q.question, choices: JSON.parse(q.choices) as string[],
 });
 
-const norm = (s: string) => s.trim().replace(/\s+/g, ' ').toLowerCase();
+export const norm = (s: string) => s.trim().replace(/\s+/g, ' ').toLowerCase();
 
 interface CleanQuestion { topic: string; question: string; choices: string[]; answer_index: number; explanation: string | null }
 
@@ -105,31 +108,18 @@ export function sanitizeQuiz(q: GeneratedQuiz, knownTopics: string[], max: numbe
  * course (matching existing names, creating the rest). Notes themselves are not stored.
  */
 export async function createQuizFromNotes(
-  db: Db, userId: string, writer: QuizWriter | null, input: QuizSourceInput, tz: string, now: string,
+  db: Db, userId: string, ai: AiService | null, input: QuizSourceInput, tz: string, now: string,
 ): Promise<QuizView> {
-  if (!writer) throw new HttpError(503, 'ai_not_configured', 'Quizzes need an Anthropic API key on the server (ANTHROPIC_API_KEY).');
   await assertOwnCourse(db, userId, input.course_id);
   const course = input.course_id ? await getCourse(db, userId, input.course_id) : null;
-  const today = localDate(now, tz);
-  const made = await db.prepare('SELECT created_at FROM quizzes WHERE user_id = ? AND created_at > ?')
-    .bind(userId, new Date(Date.parse(now) - 2 * 86_400_000).toISOString()).all<{ created_at: string }>();
-  if (made.results.filter((r) => localDate(r.created_at, tz) === today).length >= DAILY_QUIZ_LIMIT) {
-    throw new HttpError(429, 'daily_limit', `You can make ${DAILY_QUIZ_LIMIT} quizzes a day. Try again tomorrow.`);
-  }
   const existing = (await db.prepare(
     'SELECT id, name FROM topics WHERE user_id = ? AND course_id IS ? ORDER BY created_at',
   ).bind(userId, input.course_id).all<{ id: string; name: string }>()).results;
 
-  let generated: GeneratedQuiz;
-  try {
-    generated = await writer.write({
-      course_name: course?.name ?? null, known_topics: existing.map((t) => t.name),
-      text: input.text ?? undefined, pdf_base64: input.pdf_base64 ?? undefined, question_count: input.question_count,
-    });
-  } catch (e) {
-    if (e instanceof QuizWriterError) throw new HttpError(e.reason === 'unavailable' ? 503 : 422, e.reason, e.message);
-    throw e;
-  }
+  const generated: GeneratedQuiz = await withAi(db, userId, ai, 'quiz', tz, now, (a) => a.writeQuiz({
+    course_name: course?.name ?? null, known_topics: existing.map((t) => t.name),
+    text: input.text ?? undefined, pdf_base64: input.pdf_base64 ?? undefined, question_count: input.question_count,
+  }));
   const clean = sanitizeQuiz(generated, existing.map((t) => t.name), input.question_count);
   if (!clean.questions.length) {
     throw new HttpError(422, 'nothing_to_quiz', 'Claude found nothing in these notes to quiz you on.');

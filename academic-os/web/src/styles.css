@@ -142,3 +142,27 @@ ul.topics.card { padding: 4px 12px; }
 .quiz-list li { display: flex; gap: 6px; align-items: center; padding: 4px 0; }
 .error { color: var(--danger); }
 .quiz .choice input { width: 18px; height: 18px; min-height: 0; padding: 0; margin: 0; flex: none; }
+.import .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+.import-table { width: 100%; border-collapse: collapse; font-size: .9rem; }
+.import-table th { text-align: left; font-weight: 600; padding: 4px; border-bottom: 1px solid var(--line); }
+.import-table td { padding: 4px; vertical-align: top; border-bottom: 1px solid var(--line); }
+.import-table td input:not([type=checkbox]) { width: 100%; }
+.import-table td input.narrow { width: 5em; }
+.import-table input[type=checkbox], .topic-picks input[type=checkbox] { min-height: 0; width: 18px; height: 18px; }
+.import-table tr.off td:not(:first-child) { opacity: .5; }
+.import .badge { margin: 0 6px 0 0; }
+.topic-picks { columns: 2; }
+.topic-picks label { display: flex; gap: 6px; align-items: baseline; }
+.topic-picks li { break-inside: avoid; }
+@media (max-width: 640px) {
+  .import-table thead { display: none; }
+  .import-table, .import-table tbody { display: block; }
+  .import-table td input:not([type=checkbox]) { min-width: 0; width: 100%; }
+  .import-table tr { display: grid; grid-template-columns: 28px minmax(0, 1.3fr) minmax(0, 1fr) 4.5em; gap: 4px 8px; padding: 8px 0; border-bottom: 1px solid var(--line); }
+  .import-table td { border: 0; padding: 0; }
+  .import-table td:nth-child(2), .import-table td:nth-child(3) { grid-column: 2 / -1; }
+  .import-table td:nth-child(4) { grid-column: 2; }
+  .import-table td:nth-child(5) { grid-column: 3; }
+  .import-table td:nth-child(6) { grid-column: 4; }
+  .topic-picks { columns: 1; }
+}

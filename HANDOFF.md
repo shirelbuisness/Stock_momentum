@@ -1,6 +1,6 @@
 # Academic OS Handoff — Next Session
 
-**Status:** Foundation + Core 3 (learning layer) + Core 4 (auto-planning) + Core 5.1 (quizzes from notes) built. 150 tests passing.  
+**Status:** Foundation + Core 3 (learning layer) + Core 4 (auto-planning) + Core 5.1 (quizzes from notes) + 5.2 (semester import) built. 156 tests passing.  
 **Branch:** foundation on `claude/academic-os-foundation-c7qjvh`; Core 3 + 4 in PR #2 from `claude/project-thread-4me4ws`  
 **Date:** 2026-12-09  
 **Next:** Shilly tries it on one real course; then the Moodle probe on real TAU data (see section 6)
@@ -45,6 +45,14 @@ Order agreed with Shilly: 1 quizzes from notes, 2 semester import, 3 phone remin
 - Also fixed: the JSON backup (`/api/export.json`) now includes topics, ratings, prerequisites, task links, study windows, quizzes and questions.
 - Verified: 9 new tests (fake writer; mocked HTTP for the real SDK client incl. refusal, truncation, bad PDF), full suite, typecheck, build, Worker dry-run (bundle 1.4 MB / 244 KB gzip, was 127 KB: the SDK), and a browser run in `wrangler dev` against a local mock of the Anthropic API (screenshots in project files `core5/`).
 - **Not verified:** a real call to the Claude API (no key in this environment), question quality on real lecture notes, real PDFs, Hebrew notes.
+
+**5.2 Semester import: done** (`src/ai/syllabus-reader.ts`, `src/repo/semester-import.ts`, `web/src/import.tsx`, `test/core5-import.test.ts`)
+- Courses tab → "Import a semester": upload/paste a syllabus → Claude returns course, topics, graded items → editable preview (tick, title, date, time, prep hours) → Import. Nothing is saved before Import.
+- Dates are never invented: missing/unreadable dates show "no date"; past items and items already in the course are unticked. Apply re-validates and skips duplicates, so re-importing is safe.
+- Creates course (or matches existing by code, then name), topics, tasks with default prep estimates (so the planner can book them) and topic links; exams ≤ 14 days get first reviews at once.
+- Refactor: Claude code is now `src/ai/claude.ts` (shared call + errors), `src/ai/service.ts` (`AiService`, `claudeAi`), one file per task. `ApiContext.ai`, `/api/me.ai_available`. Daily cap moved to `ai_calls` (migration 0008, `src/repo/ai-usage.ts`): 20 Claude requests/user/local day, quizzes + imports, attempts count.
+- Verified: 6 tests; browser run desktop and 390 px phone (found and fixed: phone layout overflow, re-import of an undated item not detected, unticked topics still created through an item's links).
+- **Not verified:** a real syllabus through the real Claude API (dates in Hebrew syllabi, week-number schedules).
 
 ## 1. What We're Building
 

@@ -6,7 +6,7 @@ import type { AppCtx } from './main';
 
 const MAX_PDF_BYTES = 10 * 1024 * 1024;
 
-async function fileToBase64(f: File): Promise<string> {
+export async function fileToBase64(f: File): Promise<string> {
   const bytes = new Uint8Array(await f.arrayBuffer());
   let bin = '';
   for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
@@ -88,7 +88,7 @@ export function QuizMaker({ ctx, courseId, onCreated }: { ctx: AppCtx; courseId:
   const [err, setErr] = useState<string | null>(null);
   useEffect(() => setCourse(courseId), [courseId]);
 
-  if (ctx.me && !ctx.me.quizzes_available) {
+  if (ctx.me && !ctx.me.ai_available) {
     return (
       <p class="muted small">
         Quizzes from your notes need an Anthropic API key on the server: run <code>wrangler secret put ANTHROPIC_API_KEY</code>.
