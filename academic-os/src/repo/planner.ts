@@ -97,9 +97,10 @@ export async function autoPlan(db: Db, tz: string, now: string): Promise<AutoPla
   result.created = placements.length;
   result.planned_minutes = placements.reduce((a, p) => a + (Date.parse(p.end) - Date.parse(p.start)) / 60_000, 0);
   // Only deadlines inside the planning window are at risk; the rest is planned on later passes.
+  // Short review tasks are not reported: they show in Today and fit in any spare moment.
   result.unplaced = unplaced
     .map((u) => ({ t: byId.get(u.task_id)!, minutes: u.minutes }))
-    .filter(({ t }) => t.due_at !== null && t.due_at <= until)
+    .filter(({ t }) => t.due_at !== null && t.due_at <= until && !t.review_topic_id)
     .map(({ t, minutes }) => ({ id: t.id, title: t.title, due_at: t.due_at, minutes }));
   return result;
 }

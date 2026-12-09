@@ -1,4 +1,4 @@
-import type { Course, RecurrenceRule, StudySession, SyncRun, Task, TaskFile, Topic, TopicRating } from '../../src/domain/types';
+import type { Course, RecurrenceRule, StudySession, StudyWindow, SyncRun, Task, TaskFile, Topic, TopicRating } from '../../src/domain/types';
 
 export interface Progress {
   estimated: number | null; done: number; remaining: number | null;
@@ -23,6 +23,15 @@ export interface Overview {
   agenda: AgendaSession[];
   last_sync: SyncRun | null;
   weak_areas: WeakArea[];
+  today_plan: TodayItem[];
+}
+export interface TodayItem {
+  kind: 'session' | 'review' | 'due' | 'focus'; title: string; task_id: string | null; topic_id: string | null;
+  session_id: string | null; start_at: string | null; minutes: number | null; note: string | null;
+}
+export interface AutoPlanResult {
+  windows: number; removed: number; created: number; planned_minutes: number;
+  unplaced: { id: string; title: string; due_at: string | null; minutes: number }[]; unestimated: number;
 }
 export interface TopicSummary extends Topic {
   mastery: number | null; ratings: number; last_rating: number | null; last_rated_at: string | null; stale: boolean;
@@ -94,6 +103,12 @@ export const api = {
   removePrerequisite: (id: string, requiresId: string) => req('DELETE', `/api/topics/${id}/prerequisites/${requiresId}`),
   taskTopics: (taskId: string) => req<Topic[]>('GET', `/api/tasks/${taskId}/topics`),
   setTaskTopics: (taskId: string, topicIds: string[]) => req<Topic[]>('PUT', `/api/tasks/${taskId}/topics`, { topic_ids: topicIds }),
+  studyWindows: () => req<StudyWindow[]>('GET', '/api/study-windows'),
+  setStudyWindows: (windows: { weekday: number; start_time: string; end_time: string }[]) =>
+    req<StudyWindow[]>('PUT', '/api/study-windows', { windows }),
+  settings: () => req<{ auto_plan: boolean }>('GET', '/api/settings'),
+  updateSettings: (b: { auto_plan: boolean }) => req<{ auto_plan: boolean }>('PATCH', '/api/settings', b),
+  autoPlan: () => req<AutoPlanResult>('POST', '/api/plan/auto', {}),
   syncRuns: () => req<SyncRun[]>('GET', '/api/sync/runs'),
-  syncNow: () => req('POST', '/api/sync/run'),
+  syncNow: () => req('POST', '/api/sync/run', {}),
 };

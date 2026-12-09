@@ -98,3 +98,11 @@ ul.topics.card { padding: 4px 12px; }
 .warn-text { color: var(--warn); }
 .chip-inline { display: inline-flex; gap: 4px; align-items: center; padding: 0 8px; border: 1px solid var(--line); border-radius: 12px; }
 .plan { margin: 0; padding-left: 1.4em; } .plan li { padding: 2px 0; } .plan li.blocked { color: var(--muted); }
+/* Core 4: today + planner */
+.today { border-color: var(--accent); }
+.today-list { list-style: none; margin: 0; padding: 0; }
+.today-list li { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; padding: 6px 0; border-bottom: 1px solid var(--line); }
+.today-list li:last-child { border-bottom: 0; }
+.today-list .kind { min-width: 4.5em; font-size: .8rem; color: var(--muted); font-variant-numeric: tabular-nums; }
+.today-list li.t-focus .kind { color: var(--warn); }
+.hours li { padding: 2px 0; margin: 0; }

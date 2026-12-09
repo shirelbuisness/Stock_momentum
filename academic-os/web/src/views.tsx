@@ -4,6 +4,7 @@ import { api, type AgendaSession, type Overview, type TaskRow } from './api';
 import { fmtDate, fmtDateTime, fmtTime, minutes, PRIORITY_LABEL, todayLocalDate, TYPE_LABEL } from './format';
 import type { AppCtx } from './main';
 import { WeakList } from './topics';
+import { TodayCard } from './planner';
 
 export function CourseDot({ color, name }: { color?: string | null; name?: string | null }) {
   if (!name) return null;
@@ -57,6 +58,7 @@ export function OverviewView({ ctx }: { ctx: AppCtx }) {
   const byDay = groupByDay(o.agenda);
   return (
     <div class="overview">
+      <TodayCard items={o.today_plan} ctx={ctx} />
       <section class="stats">
         <Stat label="Open tasks" value={String(w.open_tasks)} />
         <Stat label="Remaining effort" value={minutes(w.remaining_minutes)} hint={w.unestimated_tasks ? `+ ${w.unestimated_tasks} without estimate` : undefined} />
