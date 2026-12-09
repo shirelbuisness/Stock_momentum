@@ -130,6 +130,8 @@ export interface TopicRating {
   rated_at: string;
   task_id: string | null;
   session_id: string | null;
+  /** 'self' = the user's own rating; 'quiz' = computed from a graded quiz. */
+  source: 'self' | 'quiz';
 }
 
 export interface StudyWindow {

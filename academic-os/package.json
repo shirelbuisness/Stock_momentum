@@ -24,6 +24,7 @@
     "wrangler": "^4.169.1"
   },
   "dependencies": {
+    "@anthropic-ai/sdk": "^1.18.0",
     "preact": "^10.29.8"
   }
 }

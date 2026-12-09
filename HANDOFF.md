@@ -1,6 +1,6 @@
 # Academic OS Handoff — Next Session
 
-**Status:** Foundation + Core 3 (learning layer) + Core 4 (auto-planning) built. 141 tests passing.  
+**Status:** Foundation + Core 3 (learning layer) + Core 4 (auto-planning) + Core 5.1 (quizzes from notes) built. 150 tests passing.  
 **Branch:** foundation on `claude/academic-os-foundation-c7qjvh`; Core 3 + 4 in PR #2 from `claude/project-thread-4me4ws`  
 **Date:** 2026-12-09  
 **Next:** Shilly tries it on one real course; then the Moodle probe on real TAU data (see section 6)
@@ -31,6 +31,20 @@ exams are ordinary `quiz`/`exam_prep` tasks instead of an `exam_schedule` table.
 **Tests:** `test/core3.test.ts`, `test/core4.test.ts` (incl. cross-user isolation and daily budget). `npm run check` green. Exercised end-to-end in `wrangler dev` + Playwright (Asia/Jerusalem).
 
 ---
+
+## 0b. Core 5 (in progress, same PR #2): the app rates, imports and reminds for you
+
+Order agreed with Shilly: 1 quizzes from notes, 2 semester import, 3 phone reminders, 4 API tests for the new routes.
+
+**5.1 Quizzes from notes: done** (`migrations/0007_quizzes.sql`, `src/ai/quiz-writer.ts`, `src/repo/quizzes.ts`, `web/src/quizzes.tsx`, `test/core5-quizzes.test.ts`)
+- Topics tab → "Quiz me from my notes": paste notes or pick a PDF/.txt. Claude (`claude-opus-5-5`, adaptive thinking, JSON-schema output, Anthropic TS SDK) groups them into ≤ 8 topics (reusing existing topic names, case-insensitive) and writes multiple-choice questions. Notes are not stored; questions are.
+- Answering rates each covered topic (score → 1–5, 1–2 questions clamp to 2–4), stored as `topic_ratings.source = 'quiz'`, which drives mastery and the review ladder exactly like a self-rating.
+- A review task with earlier questions on its topic shows "Quiz me": the least recently answered questions (≤ 5); answering completes the review.
+- API: `GET/POST /api/quizzes`, `GET/DELETE /api/quizzes/:id`, `POST /api/quiz-answers` {answers, task_id?}, `GET /api/topics/:id/quiz`. `/api/me.quizzes_available`.
+- Config: secret `ANTHROPIC_API_KEY` (unset → 503 `ai_not_configured`, card explains), optional `ANTHROPIC_BASE_URL`. 20 quizzes/user/local day (429). Model failures → 422/503 with a readable message.
+- Also fixed: the JSON backup (`/api/export.json`) now includes topics, ratings, prerequisites, task links, study windows, quizzes and questions.
+- Verified: 9 new tests (fake writer; mocked HTTP for the real SDK client incl. refusal, truncation, bad PDF), full suite, typecheck, build, Worker dry-run (bundle 1.4 MB / 244 KB gzip, was 127 KB: the SDK), and a browser run in `wrangler dev` against a local mock of the Anthropic API (screenshots in project files `core5/`).
+- **Not verified:** a real call to the Claude API (no key in this environment), question quality on real lecture notes, real PDFs, Hebrew notes.
 
 ## 1. What We're Building
 

@@ -10,7 +10,9 @@ export async function exportWorkspace(db: Db, userId: string, now: string) {
     format: 'academic-os-export',
     version: 1,
     exported_at: now,
-    settings: { timezone: user.timezone, week_start: user.week_start },
+    settings: {
+      timezone: user.timezone, week_start: user.week_start, daily_study_minutes: user.daily_study_minutes, auto_plan: user.auto_plan,
+    },
     courses: await q<Course>('SELECT * FROM courses WHERE user_id = ? ORDER BY created_at'),
     tasks: await q<Task>('SELECT * FROM tasks WHERE user_id = ? ORDER BY created_at'),
     study_sessions: await q<StudySession>(
@@ -20,6 +22,18 @@ export async function exportWorkspace(db: Db, userId: string, now: string) {
     recurrence_rules: await q<RecurrenceRule>('SELECT * FROM recurrence_rules WHERE user_id = ? ORDER BY created_at'),
     external_links: await q<Record<string, unknown>>(
       'SELECT source, external_id, entity_type, entity_id, remote_status, first_seen_at, last_seen_at FROM external_links WHERE user_id = ?'),
+    // Learning layer (Core 3–5). Child rows are reached through a topic or quiz owned by the user.
+    topics: await q<Record<string, unknown>>('SELECT * FROM topics WHERE user_id = ? ORDER BY created_at'),
+    topic_ratings: await q<Record<string, unknown>>(
+      'SELECT r.* FROM topic_ratings r JOIN topics t ON t.id = r.topic_id WHERE t.user_id = ? ORDER BY r.rated_at'),
+    topic_prerequisites: await q<Record<string, unknown>>(
+      'SELECT p.* FROM topic_prerequisites p JOIN topics t ON t.id = p.topic_id WHERE t.user_id = ?'),
+    task_topics: await q<Record<string, unknown>>(
+      'SELECT x.* FROM task_topics x JOIN tasks t ON t.id = x.task_id WHERE t.user_id = ?'),
+    study_windows: await q<Record<string, unknown>>('SELECT * FROM study_windows WHERE user_id = ? ORDER BY weekday, start_time'),
+    quizzes: await q<Record<string, unknown>>('SELECT * FROM quizzes WHERE user_id = ? ORDER BY created_at'),
+    quiz_questions: await q<Record<string, unknown>>(
+      'SELECT q.* FROM quiz_questions q JOIN quizzes z ON z.id = q.quiz_id WHERE z.user_id = ? ORDER BY q.quiz_id, q.position'),
   };
 }
 

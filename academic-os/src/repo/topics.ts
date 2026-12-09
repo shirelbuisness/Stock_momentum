@@ -245,6 +245,7 @@ export async function studyPlan(db: Db, userId: string, tz: string, now: string,
  */
 export async function rateTopic(
   db: Db, userId: string, id: string, input: ReturnType<typeof parseRatingInput>, tz: string, now: string,
+  source: TopicRating['source'] = 'self',
 ): Promise<{ topic: TopicSummary; rating: TopicRating; weak_prerequisites: ReturnType<typeof brief>[] }> {
   const topic = await getTopic(db, userId, id);
   const task = input.task_id ? await getTask(db, userId, input.task_id) : null;
@@ -260,12 +261,12 @@ export async function rateTopic(
   const interval = nextInterval(topic.review_interval_days, input.rating);
   const nextOn = nextReviewDate(today, interval, summary.exam_on);
   const rating: TopicRating = {
-    id: newId(), topic_id: id, rating: input.rating, rated_at: now, task_id: input.task_id, session_id: input.session_id,
+    id: newId(), topic_id: id, rating: input.rating, rated_at: now, task_id: input.task_id, session_id: input.session_id, source,
   };
   const ownReview = task && task.review_topic_id === id ? task : null;
   const stmts: DbStatement[] = [
-    db.prepare('INSERT INTO topic_ratings (id, topic_id, rating, rated_at, task_id, session_id) VALUES (?, ?, ?, ?, ?, ?)')
-      .bind(rating.id, id, rating.rating, now, rating.task_id, rating.session_id),
+    db.prepare('INSERT INTO topic_ratings (id, topic_id, rating, rated_at, task_id, session_id, source) VALUES (?, ?, ?, ?, ?, ?, ?)')
+      .bind(rating.id, id, rating.rating, now, rating.task_id, rating.session_id, source),
     // Review state is system-managed: it does not bump the topic's version, so a rating
     // never makes an open topic editor stale.
     db.prepare('UPDATE topics SET review_interval_days = ?, next_review_on = ?, updated_at = ? WHERE id = ? AND user_id = ?')

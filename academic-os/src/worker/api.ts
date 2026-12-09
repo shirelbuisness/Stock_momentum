@@ -16,12 +16,16 @@ import {
   updateTask, type NewTask,
 } from '../repo/tasks';
 import { parseUserPatch, updateUser, type User } from '../repo/users';
-import { ConflictError, NotFoundError, PreconditionRequiredError, requireVersion } from '../repo/util';
+import { ConflictError, HttpError, NotFoundError, PreconditionRequiredError, requireVersion } from '../repo/util';
 import {
   addPrerequisite, createTopic, deleteTopic, getTaskTopics, getTopicSummary, listRatings, listTopics, materializeReviews,
   parseRatingInput, parseTopicInput, rateTopic, removePrerequisite, setTaskTopics, studyPlan, updateTopic, weakAreas,
 } from '../repo/topics';
 import { autoPlan, listWindows, setWindows } from '../repo/planner';
+import {
+  createQuizFromNotes, deleteQuiz, getQuiz, listQuizzes, parseAnswers, parseQuizSource, submitAnswers, topicQuiz,
+} from '../repo/quizzes';
+import type { QuizWriter } from '../ai/quiz-writer';
 import type { KeyRing } from '../sync/secrets';
 import { syncUserIntegrations, type FeedConfig } from '../sync/integrations';
 
@@ -37,6 +41,8 @@ export interface ApiContext {
   /** Calendar hosts this deployment trusts (ICAL_ALLOWED_HOSTS). Empty = feeds disabled. */
   icalAllowedHosts: string[];
   fetchFn?: typeof fetch;
+  /** Writes quizzes from notes (Claude); null when ANTHROPIC_API_KEY is not configured. */
+  quizWriter?: QuizWriter | null;
 }
 
 type Handler = (ctx: ApiContext, req: Request, params: Record<string, string>, url: URL) => Promise<unknown>;
@@ -57,6 +63,7 @@ const me = (c: ApiContext, u: User = c.user) => ({
   timezone: u.timezone, week_start: u.week_start, daily_study_minutes: u.daily_study_minutes,
   email: u.email, version: u.version, auto_plan: u.auto_plan === 1,
   integrations_available: !!c.ring,
+  quizzes_available: !!c.quizWriter,
   is_legacy_owner: isLegacyOwner(u.email, c.legacyOwnerEmail),
 });
 
@@ -198,6 +205,14 @@ const json = (data: unknown, status = 200) =>
     headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' },
   });
 
+route('GET', '/api/quizzes', (c, _r, _p, u) => listQuizzes(c.db, uid(c), { course_id: u.searchParams.get('course_id') ?? undefined }));
+route('POST', '/api/quizzes', async (c, r) =>
+  createQuizFromNotes(c.db, uid(c), c.quizWriter ?? null, parseQuizSource(await body(r)), tz(c), c.now()));
+route('GET', '/api/quizzes/:id', (c, _r, p) => getQuiz(c.db, uid(c), p.id!));
+route('DELETE', '/api/quizzes/:id', async (c, _r, p) => { await deleteQuiz(c.db, uid(c), p.id!); return { ok: true }; });
+route('POST', '/api/quiz-answers', async (c, r) => submitAnswers(c.db, uid(c), parseAnswers(await body(r)), tz(c), c.now()));
+route('GET', '/api/topics/:id/quiz', (c, _r, p) => topicQuiz(c.db, uid(c), p.id!));
+
 export async function handleApi(ctx: ApiContext, req: Request): Promise<Response> {
   const url = new URL(req.url);
   let methodMatched = false;
@@ -209,13 +224,14 @@ export async function handleApi(ctx: ApiContext, req: Request): Promise<Response
     try {
       const out = await h(ctx, req, m.groups ?? {}, url);
       if (out instanceof Response) return out;
-      const created = req.method === 'POST' && !/\/(sync\/run|claim|plan\/auto)$/.test(url.pathname);
+      const created = req.method === 'POST' && !/\/(sync\/run|claim|plan\/auto|quiz-answers)$/.test(url.pathname);
       return json(out, created ? 201 : 200);
     } catch (e) {
       if (e instanceof ValidationError) return json({ error: e.message, field: e.field }, 400);
       if (e instanceof NotFoundError) return json({ error: e.message }, 404);
       if (e instanceof PreconditionRequiredError) return json({ error: e.message }, 428);
       if (e instanceof ForbiddenError) return json({ error: 'forbidden' }, 403);
+      if (e instanceof HttpError) return json({ error: e.message, code: e.code }, e.status);
       if (e instanceof ConflictError) {
         // The client keeps its unsaved input and gets the latest version to reconcile.
         return json({ error: 'stale_version', current: e.current }, 409);

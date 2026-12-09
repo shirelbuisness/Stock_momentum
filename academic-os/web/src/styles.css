@@ -127,3 +127,18 @@ ul.topics.card { padding: 4px 12px; }
 /* Core 4: focus topic and study hours */
 .card.focus { border-color: var(--accent); }
 .hours li { padding: 2px 0; margin: 0; }
+
+/* Core 5: quizzes */
+.quiz-maker { display: grid; gap: 8px; }
+.quiz-maker .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+.quiz-maker textarea { width: 100%; }
+.quiz ol.questions { padding-left: 1.2em; display: grid; gap: 12px; }
+.quiz .choice { display: flex; gap: 8px; align-items: center; padding: 4px 6px; border-radius: 4px; cursor: pointer; }
+.quiz .choice.answer { background: color-mix(in srgb, #2e7d32 15%, transparent); }
+.quiz .choice.chosen { background: color-mix(in srgb, #c62828 15%, transparent); text-decoration: line-through; }
+.quiz li.wrong > p:first-child { color: var(--danger, #c62828); }
+.quiz .explain { margin: 4px 0 0; }
+.quiz-list { margin-top: 12px; }
+.quiz-list li { display: flex; gap: 6px; align-items: center; padding: 4px 0; }
+.error { color: var(--danger); }
+.quiz .choice input { width: 18px; height: 18px; min-height: 0; padding: 0; margin: 0; flex: none; }
