@@ -16,6 +16,7 @@ export interface AgendaSession extends StudySession {
 export interface Me {
   timezone: string; week_start: number; daily_study_minutes: number; email: string | null; version: number; auto_plan: boolean;
   integrations_available: boolean; ai_available: boolean; is_legacy_owner: boolean;
+  push_public_key: string | null; reminder_hour: number | null;
 }
 export interface Suggestion {
   task_id: string; title: string; course_id: string | null; minutes: number;
@@ -115,7 +116,7 @@ async function req<T>(method: string, path: string, body?: unknown): Promise<T> 
  */
 export const api = {
   me: () => req<Me>('GET', '/api/me'),
-  updateMe: (version: number, b: Partial<Pick<Me, 'timezone' | 'week_start' | 'daily_study_minutes' | 'auto_plan'>>) =>
+  updateMe: (version: number, b: Partial<Pick<Me, 'timezone' | 'week_start' | 'daily_study_minutes' | 'auto_plan' | 'reminder_hour'>>) =>
     req<Me>('PATCH', '/api/me', { ...b, version }),
   overview: () => req<Overview>('GET', '/api/overview'),
   courses: () => req<Course[]>('GET', '/api/courses'),
@@ -176,6 +177,10 @@ export const api = {
     req<SemesterPreview>('POST', '/api/import/syllabus', b),
   applyImport: (b: { course: SemesterPreview['course']; topics: { name: string }[]; assessments: PreviewAssessment[] }) =>
     req<ImportResult>('POST', '/api/import/apply', b),
+  pushDevices: () => req<{ devices: number }>('GET', '/api/push/devices'),
+  pushSubscribe: (sub: PushSubscriptionJSON) => req<{ devices: number }>('POST', '/api/push/subscriptions', sub),
+  pushUnsubscribe: (endpoint: string) => req<{ devices: number }>('POST', '/api/push/unsubscribe', { endpoint }),
+  pushTest: () => req<{ sent: number; failed: number }>('POST', '/api/push/test', {}),
   syncRuns: () => req<SyncRun[]>('GET', '/api/sync/runs'),
   legacyStatus: () => req<LegacyStatus>('GET', '/api/admin/legacy'),
   claimLegacy: () => req<LegacyStatus>('POST', '/api/admin/legacy/claim'),

@@ -1,3 +1,4 @@
+import { RemindersCard } from './reminders';
 import { SemesterImport } from './import';
 import { useEffect, useState } from 'preact/hooks';
 import { TASK_TYPES, type RecurrenceRule, type SyncRun, type TaskType } from '../../src/domain/types';
@@ -163,6 +164,7 @@ export function SettingsView({ ctx }: { ctx: AppCtx }) {
         <p class="muted small">“Suggested focus today” never adds up to more than this, minus what is already planned for today.</p>
       </section>
       <StudyHoursCard ctx={ctx} />
+      <RemindersCard ctx={ctx} />
       <section class="card">
         <h3>Your data</h3>
         <p class="muted small">Downloads work in any browser. The calendar file imports into Google Calendar, Outlook, Apple Calendar and others; it is a snapshot, so download it again after changes.</p>

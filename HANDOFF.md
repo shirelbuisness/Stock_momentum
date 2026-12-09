@@ -1,6 +1,6 @@
 # Academic OS Handoff — Next Session
 
-**Status:** Foundation + Core 3 (learning layer) + Core 4 (auto-planning) + Core 5.1 (quizzes from notes) + 5.2 (semester import) built. 156 tests passing.  
+**Status:** Foundation + Core 3 (learning layer) + Core 4 (auto-planning) + Core 5.1 (quizzes from notes) + 5.2 (semester import) + 5.3 (phone reminders) built. 164 tests passing.  
 **Branch:** foundation on `claude/academic-os-foundation-c7qjvh`; Core 3 + 4 in PR #2 from `claude/project-thread-4me4ws`  
 **Date:** 2026-12-09  
 **Next:** Shilly tries it on one real course; then the Moodle probe on real TAU data (see section 6)
@@ -53,6 +53,14 @@ Order agreed with Shilly: 1 quizzes from notes, 2 semester import, 3 phone remin
 - Refactor: Claude code is now `src/ai/claude.ts` (shared call + errors), `src/ai/service.ts` (`AiService`, `claudeAi`), one file per task. `ApiContext.ai`, `/api/me.ai_available`. Daily cap moved to `ai_calls` (migration 0008, `src/repo/ai-usage.ts`): 20 Claude requests/user/local day, quizzes + imports, attempts count.
 - Verified: 6 tests; browser run desktop and 390 px phone (found and fixed: phone layout overflow, re-import of an undated item not detected, unticked topics still created through an item's links).
 - **Not verified:** a real syllabus through the real Claude API (dates in Hebrew syllabi, week-number schedules).
+
+**5.3 Phone reminders: done** (`migrations/0009_push.sql`, `src/push/webpush.ts`, `src/repo/push.ts`, `web/src/reminders.tsx`, `web/public/sw.js` + manifest + icons, `scripts/vapid-keys.mjs`, `test/core5-push.test.ts`)
+- Settings → Phone reminders: turn on per device, pick the hour (default 08:00), send a test. One message a day: today's sessions (first one's time), due reviews, next exam ≤ 14 days, overdue count; none on an empty day.
+- Web Push implemented with WebCrypto (no npm dependency): RFC 8291 encryption (matches the RFC's Appendix A vector byte for byte), VAPID ES256 JWT (signature verified in tests). Push-service allowlist, device cap 10, dead devices removed.
+- Cron changed to hourly (`17 * * * *`); reminders every hour, the old jobs only at UTC hours 0/6/12/18.
+- Config: `VAPID_PUBLIC_KEY`, `VAPID_SUBJECT` (vars), `VAPID_PRIVATE_KEY` (secret).
+- Verified: 8 tests; browser: card, permission, service worker registered, a push delivered through Chrome DevTools shows the right notification; workerd: `__scheduled` run claimed the day, built the reminder, sent it, FCM answered 410 for the fake token (so it accepted our VAPID + encryption) and the device was removed.
+- **Not verified:** a real phone (Android Chrome, iPhone home-screen app), tapping the notification, Firefox/Safari push services.
 
 ## 1. What We're Building
 
