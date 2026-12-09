@@ -37,15 +37,15 @@ function checkSpan(start: string, end: string) {
 
 export function sessionInsert(db: Db, s: StudySession) {
   return db.prepare(
-    `INSERT INTO study_sessions (id, task_id, start_at, end_at, status, actual_minutes, notes, created_at, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-  ).bind(s.id, s.task_id, s.start_at, s.end_at, s.status, s.actual_minutes, s.notes, s.created_at, s.updated_at);
+    `INSERT INTO study_sessions (id, task_id, start_at, end_at, status, actual_minutes, notes, auto, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+  ).bind(s.id, s.task_id, s.start_at, s.end_at, s.status, s.actual_minutes, s.notes, s.auto, s.created_at, s.updated_at);
 }
 
-export function buildSession(taskId: string, start: string, end: string, now: string): StudySession {
+export function buildSession(taskId: string, start: string, end: string, now: string, auto: 0 | 1 = 0): StudySession {
   return {
     id: newId(), task_id: taskId, start_at: start, end_at: end, status: 'planned',
-    actual_minutes: null, notes: null, created_at: now, updated_at: now,
+    actual_minutes: null, notes: null, auto, created_at: now, updated_at: now,
   };
 }
 

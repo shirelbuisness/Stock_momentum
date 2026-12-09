@@ -1,6 +1,7 @@
 import { DEFAULT_TZ } from '../domain/time';
 import { materializeAll } from '../repo/recurrences';
 import { materializeReviews } from '../repo/topics';
+import { autoPlan, getSettings } from '../repo/planner';
 import { runSync } from '../sync/merge';
 import { MoodleIcalAdapter } from '../sync/moodle-ical';
 import { handleApi, type ApiContext } from './api';
@@ -85,6 +86,8 @@ export default {
       await materializeReviews(env.DB, tz, new Date().toISOString());
       const adapter = moodleAdapter(env, tz);
       if (adapter) await runSync(env.DB, adapter);
+      // After sync, so new Moodle deadlines get planned in the same run.
+      if ((await getSettings(env.DB)).auto_plan) await autoPlan(env.DB, tz, new Date().toISOString());
     })());
   },
 } satisfies ExportedHandler<Env>;

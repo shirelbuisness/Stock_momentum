@@ -14,6 +14,7 @@ import {
   addPrerequisite, createTopic, deleteTopic, getTaskTopics, getTopicSummary, listRatings, listTopics, materializeReviews,
   parseRatingInput, parseTopicInput, rateTopic, removePrerequisite, setTaskTopics, studyPlan, updateTopic, weakAreas,
 } from '../repo/topics';
+import { autoPlan, getSettings, listWindows, setWindows, updateSettings } from '../repo/planner';
 import { NotFoundError } from '../repo/util';
 
 export interface ApiContext {
@@ -97,6 +98,16 @@ route('DELETE', '/api/topics/:id/prerequisites/:requires', async (c, _r, p) => {
 });
 route('GET', '/api/tasks/:id/topics', (c, _r, p) => getTaskTopics(c.db, p.id!));
 route('PUT', '/api/tasks/:id/topics', async (c, r, p) => setTaskTopics(c.db, p.id!, await body(r)));
+
+route('GET', '/api/study-windows', (c) => listWindows(c.db));
+route('PUT', '/api/study-windows', async (c, r) => setWindows(c.db, await body(r), c.now()));
+route('GET', '/api/settings', (c) => getSettings(c.db));
+route('PATCH', '/api/settings', async (c, r) => updateSettings(c.db, await body(r)));
+route('POST', '/api/plan/auto', async (c) => {
+  await materializeAll(c.db, c.now());
+  await materializeReviews(c.db, c.tz, c.now());
+  return autoPlan(c.db, c.tz, c.now());
+});
 
 route('GET', '/api/sync/runs', async (c) =>
   (await c.db.prepare('SELECT * FROM sync_runs ORDER BY started_at DESC LIMIT 20').all()).results);

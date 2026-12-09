@@ -134,8 +134,18 @@ export async function updateTask(db: Db, id: string, patch: TaskInput, now: stri
 export async function deleteTask(db: Db, id: string): Promise<void> {
   // External links are intentionally kept: they act as a tombstone so a later sync
   // does not resurrect a Moodle item the user deleted.
-  const r = await db.prepare('DELETE FROM tasks WHERE id = ?').bind(id).run();
-  if (!r.meta.changes) throw new NotFoundError('task', id);
+  const t = await getTask(db, id);
+  const stmts = [];
+  if (t.review_topic_id && t.occurrence_date && (t.status === 'todo' || t.status === 'in_progress')) {
+    // Deleting a pending review means "skip this one": move the topic's next review one
+    // interval past this review's date, so the next pass does not re-create it tomorrow.
+    stmts.push(db.prepare(
+      `UPDATE topics SET next_review_on = date(?, '+' || COALESCE(review_interval_days, 1) || ' days')
+       WHERE id = ? AND next_review_on IS NOT NULL AND next_review_on <= ?`,
+    ).bind(t.occurrence_date, t.review_topic_id, t.occurrence_date));
+  }
+  stmts.push(db.prepare('DELETE FROM tasks WHERE id = ?').bind(id));
+  await db.batch(stmts);
 }
 
 export interface TaskFilter {

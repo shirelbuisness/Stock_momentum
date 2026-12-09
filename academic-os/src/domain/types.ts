@@ -62,6 +62,8 @@ export interface StudySession {
   status: SessionStatus;
   actual_minutes: number | null;
   notes: string | null;
+  /** 1 = placed by the auto-planner. */
+  auto: 0 | 1;
   created_at: string;
   updated_at: string;
 }
@@ -121,4 +123,12 @@ export interface TopicRating {
   rated_at: string;
   task_id: string | null;
   session_id: string | null;
+}
+
+export interface StudyWindow {
+  id: string;
+  weekday: number;
+  start_time: string;
+  end_time: string;
+  created_at: string;
 }

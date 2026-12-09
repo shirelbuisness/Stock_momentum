@@ -25,6 +25,8 @@ export const INTERVALS = [1, 3, 7, 14, 30] as const;
 export const REVIEWS_PER_DAY = 6;
 /** Review tasks are created this many days ahead (today included as day 0). */
 export const REVIEW_HORIZON_DAYS = 3;
+/** Unrated topics covered by an exam this close get a first review automatically. */
+export const EXAM_COVER_DAYS = 14;
 /** Exams closer than this are "upcoming" for ranking weak areas. */
 export const EXAM_SOON_DAYS = 21;
 

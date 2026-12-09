@@ -22,6 +22,19 @@ export interface Overview {
   last_sync: SyncRun | null;
   /** The five most urgent weak topics (Core 3). */
   weak_areas: WeakArea[];
+  /** One ordered list of what to do today (Core 4). */
+  today_plan: TodayItem[];
+}
+
+export interface TodayItem {
+  kind: 'session' | 'review' | 'due' | 'focus';
+  title: string;
+  task_id: string | null;
+  topic_id: string | null;
+  session_id: string | null;
+  start_at: string | null;
+  minutes: number | null;
+  note: string | null;
 }
 
 export async function getOverview(db: Db, now: string, tz: string): Promise<Overview> {
@@ -53,6 +66,38 @@ export async function getOverview(db: Db, now: string, tz: string): Promise<Over
     }
   }
   const last_sync = await db.prepare('SELECT * FROM sync_runs ORDER BY started_at DESC LIMIT 1').first<SyncRun>();
-  const weak_areas = (await weakAreas(db, tz, now)).slice(0, 5);
-  return { now, today, buckets, workload: w, agenda, last_sync, weak_areas };
+  const allWeak = await weakAreas(db, tz, now);
+  const weak_areas = allWeak.slice(0, 5);
+
+  // Today: remaining planned sessions in time order, then open reviews and tasks due today
+  // (or overdue) that have no session today, then one focus topic before the next exam.
+  const today_plan: TodayItem[] = [];
+  const todaySessions = agenda.filter((s) => s.status === 'planned' && s.end_at > now && localDate(s.start_at, tz) === today);
+  const withSessionToday = new Set(todaySessions.map((s) => s.task_id));
+  for (const s of todaySessions) {
+    today_plan.push({
+      kind: 'session', title: s.task_title, task_id: s.task_id, topic_id: null, session_id: s.id, start_at: s.start_at,
+      minutes: Math.round((Date.parse(s.end_at) - Date.parse(s.start_at)) / 60_000), note: s.course_name,
+    });
+  }
+  const dueNow = [...buckets.overdue, ...buckets.today].filter((t) => !withSessionToday.has(t.id));
+  const reviews = tasks.filter((t) => t.review_topic_id && t.occurrence_date && t.occurrence_date <= today && !withSessionToday.has(t.id));
+  for (const t of reviews) {
+    today_plan.push({ kind: 'review', title: t.title, task_id: t.id, topic_id: t.review_topic_id, session_id: null, start_at: null, minutes: t.progress.remaining, note: null });
+  }
+  for (const t of dueNow.filter((t) => !t.review_topic_id)) {
+    today_plan.push({
+      kind: 'due', title: t.title, task_id: t.id, topic_id: null, session_id: null, start_at: null, minutes: t.progress.remaining,
+      note: t.due_at && t.due_at < now ? 'overdue' : 'due today',
+    });
+  }
+  const reviewed = new Set(today_plan.map((i) => i.topic_id).filter(Boolean));
+  const focus = allWeak.find((x) => x.exam_in_days !== null && x.exam_in_days <= 21 && !reviewed.has(x.topic.id));
+  if (focus) {
+    today_plan.push({
+      kind: 'focus', title: focus.topic.name, task_id: null, topic_id: focus.topic.id, session_id: null, start_at: null, minutes: 25,
+      note: `weakest before ${focus.topic.exam_title ?? 'the exam'} (in ${focus.exam_in_days}d)`,
+    });
+  }
+  return { now, today, buckets, workload: w, agenda, last_sync, weak_areas, today_plan };
 }

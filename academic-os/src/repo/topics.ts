@@ -1,6 +1,6 @@
 import { newId, type Db, type DbStatement } from '../db';
 import {
-  allocateReviews, EXAM_SOON_DAYS, masteryOf, nextInterval, nextReviewDate, REVIEW_HORIZON_DAYS,
+  allocateReviews, EXAM_COVER_DAYS, EXAM_SOON_DAYS, masteryOf, nextInterval, nextReviewDate, REVIEW_HORIZON_DAYS,
   REVIEWS_PER_DAY, studyOrder, WEAK_BELOW, wouldCycle, type DueReview, type MasteryStats, type Rating,
 } from '../domain/mastery';
 import { addDays, daysBetween, endOfLocalDay, localDate } from '../domain/time';
@@ -268,7 +268,16 @@ export async function listRatings(db: Db, topicId: string): Promise<TopicRating[
 export async function materializeReviews(db: Db, tz: string, now: string): Promise<number> {
   const today = localDate(now, tz);
   const horizon = addDays(today, REVIEW_HORIZON_DAYS);
-  const { summaries } = await loadAll(db, tz, now);
+  let { summaries } = await loadAll(db, tz, now);
+  // Nothing should reach exam day unseen: unrated topics an upcoming exam covers get a
+  // first review now (the daily cap spreads them out).
+  const uncovered = summaries.filter((t) => t.active && t.next_review_on === null && t.ratings === 0 && t.exam_on &&
+    daysBetween(today, t.exam_on) >= 0 && daysBetween(today, t.exam_on) <= EXAM_COVER_DAYS);
+  if (uncovered.length) {
+    await db.batch(uncovered.map((t) =>
+      db.prepare('UPDATE topics SET next_review_on = ? WHERE id = ? AND next_review_on IS NULL').bind(today, t.id)));
+    ({ summaries } = await loadAll(db, tz, now));
+  }
   const candidates = (await db.prepare(
     `SELECT t.id FROM topics t
      WHERE t.active = 1 AND t.next_review_on IS NOT NULL AND t.next_review_on <= ?
@@ -291,7 +300,7 @@ export async function materializeReviews(db: Db, tz: string, now: string): Promi
     const t = byId.get(topicId)!;
     const examSoon = t.exam_on !== null && daysBetween(today, t.exam_on) <= 7;
     stmts.push(insertTaskStatement(db, buildTask({
-      title: `Review: ${t.name}`, type: 'revision', course_id: t.course_id, estimated_minutes: REVIEW_MINUTES,
+      title: `${t.ratings ? 'Review' : 'First review'}: ${t.name}`, type: 'revision', course_id: t.course_id, estimated_minutes: REVIEW_MINUTES,
       due_at: endOfLocalDay(date, tz), priority: examSoon ? 1 : 2, occurrence_date: date, review_topic_id: topicId,
     }, now), true));
   }
