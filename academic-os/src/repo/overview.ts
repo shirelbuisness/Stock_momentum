@@ -4,6 +4,7 @@ import type { SyncRun } from '../domain/types';
 import { dueBucket, type DueBucket } from '../domain/workload';
 import { listSessions } from './sessions';
 import { listTasksWithProgress, type TaskWithProgress } from './tasks';
+import { weakAreas, type WeakArea } from './topics';
 
 export interface Overview {
   now: string;
@@ -19,6 +20,8 @@ export interface Overview {
   };
   agenda: Awaited<ReturnType<typeof listSessions>>;
   last_sync: SyncRun | null;
+  /** The five most urgent weak topics (Core 3). */
+  weak_areas: WeakArea[];
 }
 
 export async function getOverview(db: Db, now: string, tz: string): Promise<Overview> {
@@ -49,5 +52,6 @@ export async function getOverview(db: Db, now: string, tz: string): Promise<Over
     }
   }
   const last_sync = await db.prepare('SELECT * FROM sync_runs ORDER BY started_at DESC LIMIT 1').first<SyncRun>();
-  return { now, today, buckets, workload: w, agenda, last_sync };
+  const weak_areas = (await weakAreas(db, tz, now)).slice(0, 5);
+  return { now, today, buckets, workload: w, agenda, last_sync, weak_areas };
 }

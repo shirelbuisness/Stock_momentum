@@ -10,6 +10,10 @@ import {
   addTaskFile, createTask, deleteTask, deleteTaskFile, getTaskDetail, listTasksWithProgress, parseTaskInput,
   updateTask, type NewTask,
 } from '../repo/tasks';
+import {
+  addPrerequisite, createTopic, deleteTopic, getTaskTopics, getTopicSummary, listRatings, listTopics, materializeReviews,
+  parseRatingInput, parseTopicInput, rateTopic, removePrerequisite, setTaskTopics, studyPlan, updateTopic, weakAreas,
+} from '../repo/topics';
 import { NotFoundError } from '../repo/util';
 
 export interface ApiContext {
@@ -34,6 +38,7 @@ const body = async (req: Request) => {
 
 route('GET', '/api/overview', async (c) => {
   await materializeAll(c.db, c.now());
+  await materializeReviews(c.db, c.tz, c.now());
   return getOverview(c.db, c.now(), c.tz);
 });
 
@@ -73,6 +78,25 @@ route('GET', '/api/recurrences', (c) => listRules(c.db));
 route('POST', '/api/recurrences', async (c, r) => createRule(c.db, parseRuleInput(await body(r), false), c.tz, c.now()));
 route('PATCH', '/api/recurrences/:id', async (c, r, p) => updateRule(c.db, p.id!, parseRuleInput(await body(r), true), c.now()));
 route('DELETE', '/api/recurrences/:id', async (c, _r, p) => { await deleteRule(c.db, p.id!, c.now()); return { ok: true }; });
+
+const courseFilter = (u: URL) => ({ course_id: u.searchParams.get('course_id') ?? undefined });
+route('GET', '/api/topics', (c, _r, _p, u) =>
+  listTopics(c.db, c.tz, c.now(), { ...courseFilter(u), all: u.searchParams.get('all') === '1' }));
+route('POST', '/api/topics', async (c, r) => createTopic(c.db, parseTopicInput(await body(r), false), c.now()));
+route('GET', '/api/topics/weak', (c, _r, _p, u) => weakAreas(c.db, c.tz, c.now(), courseFilter(u)));
+route('GET', '/api/topics/plan', (c, _r, _p, u) => studyPlan(c.db, c.tz, c.now(), courseFilter(u)));
+route('GET', '/api/topics/:id', (c, _r, p) => getTopicSummary(c.db, p.id!, c.tz, c.now()));
+route('PATCH', '/api/topics/:id', async (c, r, p) => updateTopic(c.db, p.id!, parseTopicInput(await body(r), true), c.now()));
+route('DELETE', '/api/topics/:id', async (c, _r, p) => { await deleteTopic(c.db, p.id!); return { ok: true }; });
+route('GET', '/api/topics/:id/ratings', (c, _r, p) => listRatings(c.db, p.id!));
+route('POST', '/api/topics/:id/ratings', async (c, r, p) => rateTopic(c.db, p.id!, parseRatingInput(await body(r)), c.tz, c.now()));
+route('POST', '/api/topics/:id/prerequisites', async (c, r, p) => addPrerequisite(c.db, p.id!, await body(r), c.now()));
+route('DELETE', '/api/topics/:id/prerequisites/:requires', async (c, _r, p) => {
+  await removePrerequisite(c.db, p.id!, p.requires!);
+  return { ok: true };
+});
+route('GET', '/api/tasks/:id/topics', (c, _r, p) => getTaskTopics(c.db, p.id!));
+route('PUT', '/api/tasks/:id/topics', async (c, r, p) => setTaskTopics(c.db, p.id!, await body(r)));
 
 route('GET', '/api/sync/runs', async (c) =>
   (await c.db.prepare('SELECT * FROM sync_runs ORDER BY started_at DESC LIMIT 20').all()).results);

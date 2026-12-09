@@ -1,5 +1,6 @@
 import { DEFAULT_TZ } from '../domain/time';
 import { materializeAll } from '../repo/recurrences';
+import { materializeReviews } from '../repo/topics';
 import { runSync } from '../sync/merge';
 import { MoodleIcalAdapter } from '../sync/moodle-ical';
 import { handleApi, type ApiContext } from './api';
@@ -81,6 +82,7 @@ export default {
     const tz = env.TIMEZONE || DEFAULT_TZ;
     ctx.waitUntil((async () => {
       await materializeAll(env.DB, new Date().toISOString());
+      await materializeReviews(env.DB, tz, new Date().toISOString());
       const adapter = moodleAdapter(env, tz);
       if (adapter) await runSync(env.DB, adapter);
     })());
