@@ -9,6 +9,7 @@ A personal academic planning system: courses, tasks, scheduled study sessions, r
 | Area | State |
 |---|---|
 | Courses, tasks, sessions, recurrence: model, migrations, API, UI | Working. Tested in unit tests and end-to-end in the local Workers runtime |
+| Core 3: topics, mastery ratings, weak areas, exam-aware spaced reviews, prerequisites and study order | Working. Unit tests + checked end-to-end in the local Workers runtime |
 | Integration boundary (`SourceAdapter` → three-way merge, tombstones, missing flags, sync log) | Working, tested with hand-written fixtures |
 | Moodle iCal adapter | Written and tested against a generic RFC 5545 fixture. **Not verified on TAU data**, and off until `MOODLE_ICAL_URL` is set |
 | Files (R2), PWA/offline, Moodle REST, visual design | Not started |
@@ -18,7 +19,7 @@ A personal academic planning system: courses, tasks, scheduled study sessions, r
 One Cloudflare Worker serves the UI (static assets) and the JSON API (`/api/*`). It also runs a 6-hourly cron that rolls recurring occurrences forward and syncs Moodle when that is configured. Data lives in one D1 (SQLite) database. Cloudflare Access sits in front for login.
 
 ```
-src/domain/   pure logic: types, validation, timezone math, recurrence, workload
+src/domain/   pure logic: types, validation, timezone math, recurrence, workload, mastery (Core 3)
 src/repo/     SQL for courses, tasks, sessions, recurrence rules, overview
 src/sync/     integration boundary: types.ts (SourceAdapter), merge.ts, ical.ts, moodle-ical.ts
 src/worker/   HTTP router (api.ts), Access JWT check (auth.ts), entry + cron (index.ts)
@@ -31,6 +32,7 @@ Key rules:
 - **Task ≠ session.** A task has an estimate. Sessions are time blocks for doing it. Remaining effort = estimate − done sessions (actual minutes if recorded), and unscheduled = remaining − future planned sessions. Completing a task skips its future planned sessions.
 - **Recurrence** creates real, individual task rows (plus a planned session when a time is set) only 21 days ahead. It never backfills the past and is idempotent through a unique `(rule, date)` index. Editing or deleting a rule regenerates or removes only occurrences you have not touched.
 - **Sync ownership.** Moodle owns title, type, deadline, link, description and course. You own status, priority, estimate, notes, sessions and files. Each Moodle-owned field gets a three-way merge: if you didn't change it, it follows Moodle; if you did, your value stays and a conflict is recorded. Items missing upstream are flagged, never deleted. Tasks you delete are never resurrected.
+- **Topics and mastery (Core 3).** You rate a topic 1–5 (1 = couldn't recall, 3 = with effort, 5 = could teach it). Mastery is a recency-weighted mean (a rating's weight halves every 30 days); below 3 or unrated counts as weak. Reviews follow a 1/3/7/14/30-day ladder (≤ 2 resets, 3 holds, 4–5 climbs), pulled in to the day before an upcoming exam. Review tasks are created 3 days ahead, at most 6 per day, one open per topic. An exam or quiz task with no linked topics covers its whole course. Prerequisites form a loop-free graph; the study order puts prerequisites first, then nearest exam, then weakest.
 - Times are stored as UTC instants. Recurrence uses local dates in `Asia/Jerusalem`, so DST is handled.
 
 ### Why Cloudflare

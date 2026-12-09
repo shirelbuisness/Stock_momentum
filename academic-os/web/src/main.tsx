@@ -4,6 +4,7 @@ import type { Course } from '../../src/domain/types';
 import { api } from './api';
 import { CoursesView, RecurringView, SyncView } from './settings';
 import { TaskPanel } from './task-panel';
+import { TopicsView } from './topics';
 import { OverviewView, TasksView, WeekView } from './views';
 import './styles.css';
 
@@ -16,7 +17,7 @@ export interface AppCtx {
   reportError: (e: unknown) => void;
 }
 
-const VIEWS = { overview: 'Overview', tasks: 'Tasks', week: 'Week', courses: 'Courses', recurring: 'Recurring', sync: 'Moodle sync' } as const;
+const VIEWS = { overview: 'Overview', tasks: 'Tasks', week: 'Week', topics: 'Topics', courses: 'Courses', recurring: 'Recurring', sync: 'Moodle sync' } as const;
 type View = keyof typeof VIEWS;
 const viewFromHash = (): View => {
   const h = location.hash.replace('#/', '') as View;
@@ -64,6 +65,7 @@ function App() {
         {view === 'overview' && <OverviewView ctx={ctx} />}
         {view === 'tasks' && <TasksView ctx={ctx} />}
         {view === 'week' && <WeekView ctx={ctx} />}
+        {view === 'topics' && <TopicsView ctx={ctx} />}
         {view === 'courses' && <CoursesView ctx={ctx} />}
         {view === 'recurring' && <RecurringView ctx={ctx} />}
         {view === 'sync' && <SyncView ctx={ctx} />}

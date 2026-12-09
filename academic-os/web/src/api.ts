@@ -1,4 +1,4 @@
-import type { Course, RecurrenceRule, StudySession, SyncRun, Task, TaskFile } from '../../src/domain/types';
+import type { Course, RecurrenceRule, StudySession, SyncRun, Task, TaskFile, Topic, TopicRating } from '../../src/domain/types';
 
 export interface Progress {
   estimated: number | null; done: number; remaining: number | null;
@@ -22,7 +22,18 @@ export interface Overview {
   };
   agenda: AgendaSession[];
   last_sync: SyncRun | null;
+  weak_areas: WeakArea[];
 }
+export interface TopicSummary extends Topic {
+  mastery: number | null; ratings: number; last_rating: number | null; last_rated_at: string | null; stale: boolean;
+  course_name: string | null; exam_on: string | null; exam_title: string | null; review_due: boolean; prerequisites: string[];
+}
+export interface WeakArea {
+  topic: TopicSummary; reasons: ('unrated' | 'low_mastery' | 'review_overdue' | 'stale')[]; exam_in_days: number | null;
+}
+export interface TopicBrief { id: string; name: string; course_name: string | null; mastery: number | null }
+export interface PlanItem { topic: TopicSummary; ready: boolean; weak_prerequisites: TopicBrief[] }
+export interface RateResult { topic: TopicSummary; rating: TopicRating; weak_prerequisites: TopicBrief[] }
 export interface TaskDetail { task: Task; sessions: StudySession[]; files: TaskFile[]; progress: Progress }
 
 export class ApiError extends Error {
@@ -71,6 +82,18 @@ export const api = {
   createRule: (b: Record<string, unknown>) => req<RecurrenceRule>('POST', '/api/recurrences', b),
   updateRule: (id: string, b: Record<string, unknown>) => req<RecurrenceRule>('PATCH', `/api/recurrences/${id}`, b),
   deleteRule: (id: string) => req('DELETE', `/api/recurrences/${id}`),
+  topics: (courseId?: string) => req<TopicSummary[]>('GET', `/api/topics${courseId ? `?course_id=${courseId}` : ''}`),
+  weakAreas: (courseId?: string) => req<WeakArea[]>('GET', `/api/topics/weak${courseId ? `?course_id=${courseId}` : ''}`),
+  studyPlan: (courseId?: string) => req<PlanItem[]>('GET', `/api/topics/plan${courseId ? `?course_id=${courseId}` : ''}`),
+  createTopic: (b: { name: string; course_id: string | null }) => req<Topic>('POST', '/api/topics', b),
+  updateTopic: (id: string, b: Partial<Topic>) => req<Topic>('PATCH', `/api/topics/${id}`, b),
+  deleteTopic: (id: string) => req('DELETE', `/api/topics/${id}`),
+  rateTopic: (id: string, b: { rating: number; task_id?: string; session_id?: string }) =>
+    req<RateResult>('POST', `/api/topics/${id}/ratings`, b),
+  addPrerequisite: (id: string, requiresId: string) => req('POST', `/api/topics/${id}/prerequisites`, { requires_id: requiresId }),
+  removePrerequisite: (id: string, requiresId: string) => req('DELETE', `/api/topics/${id}/prerequisites/${requiresId}`),
+  taskTopics: (taskId: string) => req<Topic[]>('GET', `/api/tasks/${taskId}/topics`),
+  setTaskTopics: (taskId: string, topicIds: string[]) => req<Topic[]>('PUT', `/api/tasks/${taskId}/topics`, { topic_ids: topicIds }),
   syncRuns: () => req<SyncRun[]>('GET', '/api/sync/runs'),
   syncNow: () => req('POST', '/api/sync/run'),
 };

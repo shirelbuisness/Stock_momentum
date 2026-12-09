@@ -3,6 +3,7 @@ import { TASK_TYPES, type Task, type TaskType } from '../../src/domain/types';
 import { api, ApiError, type TaskDetail } from './api';
 import { fmtDateTime, fromLocalInput, minutes, PRIORITY_LABEL, toLocalInput, TYPE_LABEL } from './format';
 import type { AppCtx } from './main';
+import { TaskTopics } from './topics';
 
 interface Form {
   title: string; description: string; course_id: string; type: TaskType; estimated_minutes: string;
@@ -101,6 +102,7 @@ export function TaskPanel({ ctx, id, onClose, onCreated }: { ctx: AppCtx; id: st
             )}
           </div>
         </form>
+        {detail && <TaskTopics ctx={ctx} task={detail.task} reload={load} />}
         {detail && <Sessions ctx={ctx} detail={detail} reload={load} run={run} />}
         {detail && <Files detail={detail} reload={load} run={run} />}
         {t && <p class="muted small">Status: {t.status}{t.completed_at ? ` · completed ${fmtDateTime(t.completed_at)}` : ''} · created {fmtDateTime(t.created_at)} · updated {fmtDateTime(t.updated_at)}</p>}

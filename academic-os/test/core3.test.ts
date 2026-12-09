@@ -119,6 +119,7 @@ describe('topics repo', () => {
     expect((await getTopicSummary(db, b.id, TZ, NOW)).exam_on).toBeNull();
     const o = await getOverview(db, NOW, TZ);
     expect(o.weak_areas[0]!.topic.name).toBe('Mendel');
+    expect(o.workload.at_risk.some((r) => r.title.startsWith("Review:"))).toBe(false);
   });
 
   it('prerequisites: rejects loops, orders prerequisites first, reports weak ones after a low rating', async () => {

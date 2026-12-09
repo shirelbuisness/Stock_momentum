@@ -87,3 +87,14 @@ th, td { text-align: left; padding: 4px 8px; border-bottom: 1px solid var(--line
   .top nav a { white-space: nowrap; }
   .top .brand { flex: 1; }
 }
+/* Core 3: topics */
+.topics li, .topic { display: flex; flex-direction: column; gap: 4px; padding: 8px 0; border-bottom: 1px solid var(--line); }
+.topics li:last-child { border-bottom: 0; }
+ul.topics.card { padding: 4px 12px; }
+.topic-head { display: flex !important; flex-direction: row !important; gap: 8px; align-items: center; flex-wrap: wrap; }
+.topic .meta { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
+.rate { display: inline-flex; gap: 2px; } .rate button { min-width: 30px; }
+.rate .r1, .rate .r2 { color: var(--danger); }
+.warn-text { color: var(--warn); }
+.chip-inline { display: inline-flex; gap: 4px; align-items: center; padding: 0 8px; border: 1px solid var(--line); border-radius: 12px; }
+.plan { margin: 0; padding-left: 1.4em; } .plan li { padding: 2px 0; } .plan li.blocked { color: var(--muted); }

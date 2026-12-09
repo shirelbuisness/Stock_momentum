@@ -3,6 +3,7 @@ import { addDays } from '../../src/domain/time';
 import { api, type AgendaSession, type Overview, type TaskRow } from './api';
 import { fmtDate, fmtDateTime, fmtTime, minutes, PRIORITY_LABEL, todayLocalDate, TYPE_LABEL } from './format';
 import type { AppCtx } from './main';
+import { WeakList } from './topics';
 
 export function CourseDot({ color, name }: { color?: string | null; name?: string | null }) {
   if (!name) return null;
@@ -70,6 +71,12 @@ export function OverviewView({ ctx }: { ctx: AppCtx }) {
               <li key={r.id}><button class="link" onClick={() => ctx.openTask(r.id)}>{r.title}</button> — due {fmtDateTime(r.due_at)}, {minutes(r.unscheduled)} not scheduled</li>
             ))}
           </ul>
+        </section>
+      )}
+      {o.weak_areas.length > 0 && (
+        <section class="card">
+          <h3>Weak areas <a class="small" href="#/topics">all topics ›</a></h3>
+          <WeakList items={o.weak_areas} ctx={ctx} />
         </section>
       )}
       <div class="cols">

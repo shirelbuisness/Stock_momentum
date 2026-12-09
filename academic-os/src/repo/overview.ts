@@ -38,7 +38,8 @@ export async function getOverview(db: Db, now: string, tz: string): Promise<Over
     buckets[dueBucket(t.due_at, now, t.due_at ? localDate(t.due_at, tz) : null, today, weekEnd)].push(t);
     if (t.progress.remaining === null) w.unestimated_tasks += 1;
     else w.remaining_minutes += t.progress.remaining;
-    if (t.due_at && t.due_at <= in7d && t.progress.unscheduled) {
+    // Short review tasks are done whenever there's a gap; they don't need a planned session.
+    if (t.due_at && t.due_at <= in7d && t.progress.unscheduled && !t.review_topic_id) {
       w.due_next_7d_unscheduled_minutes += t.progress.unscheduled;
       w.at_risk.push({ id: t.id, title: t.title, due_at: t.due_at, unscheduled: t.progress.unscheduled });
     }
