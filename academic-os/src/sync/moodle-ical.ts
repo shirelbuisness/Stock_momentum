@@ -1,5 +1,6 @@
 import type { TaskType } from '../domain/types';
 import { parseIcs, type IcsEvent } from './ical';
+import { FeedError, parseFeedUrl } from './url-policy';
 import type { ExternalItem, SourceAdapter, SourceSnapshot } from './types';
 
 /**
@@ -44,28 +45,121 @@ export function eventToItem(e: IcsEvent): ExternalItem | null {
 /** Only items due in this window are expected in every "recent and upcoming" export. */
 const MISSING_WINDOW_DAYS = 14;
 
+/**
+ * Limits chosen for the Workers CPU budget. Measured in Node (not in Workers): parsing
+ * 2,000 events / 900 KB took ~19 ms, so the event cap is 500 to keep one import far from
+ * the limit. A personal calendar export is normally far below this. Raise it only after
+ * measuring in the deployed runtime.
+ */
+export const FEED_LIMITS = {
+  timeoutMs: 10_000,
+  maxBytes: 2 * 1024 * 1024,
+  maxEvents: 500,
+} as const;
+
+/**
+ * Reads a response body with a hard byte cap. Stops as soon as the cap is exceeded, so a
+ * huge response cannot exhaust Worker memory.
+ */
+export async function readCapped(res: Response, maxBytes: number): Promise<string> {
+  if (!res.body) return '';
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  let total = 0;
+  let out = '';
+  for (;;) {
+    let chunk: ReadableStreamReadResult<Uint8Array>;
+    try {
+      chunk = await reader.read();
+    } catch {
+      throw new FeedError('feed_unreachable'); // includes the timeout abort
+    }
+    if (chunk.done) break;
+    total += chunk.value.byteLength;
+    if (total > maxBytes) {
+      await reader.cancel().catch(() => undefined);
+      throw new FeedError('feed_too_large');
+    }
+    out += decoder.decode(chunk.value, { stream: true });
+  }
+  return out + decoder.decode();
+}
+
+export interface FeedOptions {
+  fetchFn?: typeof fetch;
+  /** Exact host names this deployment trusts (ICAL_ALLOWED_HOSTS). Checked before every fetch. */
+  allowedHosts: string[];
+  timeoutMs?: number;
+  maxBytes?: number;
+  maxEvents?: number;
+}
+
+/**
+ * Calendar-feed adapter (generic iCalendar; Moodle calendar exports are one such feed).
+ *
+ * Safety properties, all enforced here rather than by the caller:
+ *  - the URL is re-validated against the host allowlist before the request;
+ *  - redirects are not followed (a 3xx is an error), so no second destination is reached;
+ *  - the request has a timeout and the body has a byte cap;
+ *  - the event count is capped;
+ *  - errors are FeedError codes: neither the URL nor any response text can appear in them.
+ *
+ * The feed URL is a bearer secret: it is passed in only for the request and never logged.
+ */
 export class MoodleIcalAdapter implements SourceAdapter {
+  private readonly fetchFn: typeof fetch;
+  private readonly opts: Required<Omit<FeedOptions, 'fetchFn'>>;
+
   constructor(
     readonly source: string,
     private readonly exportUrl: string,
     private readonly tz: string,
-    private readonly fetchFn: typeof fetch = fetch,
-  ) {}
+    options: FeedOptions,
+  ) {
+    this.fetchFn = options.fetchFn ?? fetch;
+    this.opts = {
+      allowedHosts: options.allowedHosts,
+      timeoutMs: options.timeoutMs ?? FEED_LIMITS.timeoutMs,
+      maxBytes: options.maxBytes ?? FEED_LIMITS.maxBytes,
+      maxEvents: options.maxEvents ?? FEED_LIMITS.maxEvents,
+    };
+  }
 
   async fetchSnapshot(now: Date): Promise<SourceSnapshot> {
+    let target: string;
+    try {
+      target = parseFeedUrl(this.exportUrl, this.opts.allowedHosts).url;
+    } catch {
+      throw new FeedError('feed_host_not_allowed');
+    }
     let res: Response;
     try {
-      res = await this.fetchFn(this.exportUrl, { headers: { accept: 'text/calendar' }, redirect: 'manual' });
+      res = await this.fetchFn(target, {
+        headers: { accept: 'text/calendar' },
+        redirect: 'manual',
+        signal: AbortSignal.timeout(this.opts.timeoutMs),
+      });
     } catch {
-      // Do not include the URL or the underlying error text: they could contain the token.
-      throw new Error('calendar export: network error');
+      throw new FeedError('feed_unreachable');
     }
-    if (res.status !== 200) throw new Error(`calendar export: HTTP ${res.status}`);
-    const text = await res.text();
-    if (!text.includes('BEGIN:VCALENDAR')) {
-      throw new Error(`calendar export: not an iCalendar response (${text.slice(0, 60).replace(/[^\w ]/g, ' ')})`);
+    if (res.status >= 300 && res.status < 400) {
+      await res.body?.cancel().catch(() => undefined);
+      throw new FeedError('feed_redirect');
     }
-    const items = parseIcs(text, this.tz).map(eventToItem).filter((x): x is ExternalItem => x !== null);
+    if (res.status !== 200) {
+      await res.body?.cancel().catch(() => undefined);
+      throw new FeedError('feed_http_status');
+    }
+    const declared = Number(res.headers.get('content-length'));
+    if (Number.isFinite(declared) && declared > this.opts.maxBytes) {
+      await res.body?.cancel().catch(() => undefined);
+      throw new FeedError('feed_too_large');
+    }
+    const text = await readCapped(res, this.opts.maxBytes);
+    if (!text.includes('BEGIN:VCALENDAR')) throw new FeedError('feed_not_calendar');
+    const events = parseIcs(text, this.tz);
+    if (events.length > this.opts.maxEvents) throw new FeedError('feed_too_large');
+    const items = events.map(eventToItem).filter((x): x is ExternalItem => x !== null);
     const from = new Date(now.getTime() + 86_400_000).toISOString();
     const to = new Date(now.getTime() + MISSING_WINDOW_DAYS * 86_400_000).toISOString();
     return { source: this.source, items, window: { from, to } };

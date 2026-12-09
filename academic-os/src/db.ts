@@ -11,8 +11,8 @@ export interface DbStatement {
 
 export interface Db {
   prepare(sql: string): DbStatement;
-  /** Executes statements atomically (one transaction). */
-  batch(statements: DbStatement[]): Promise<unknown[]>;
+  /** Executes statements atomically (one transaction). Returns per-statement results (with meta.changes). */
+  batch(statements: DbStatement[]): Promise<{ meta: { changes: number } }[]>;
 }
 
 export const newId = (): string => crypto.randomUUID();

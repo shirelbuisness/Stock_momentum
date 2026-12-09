@@ -49,9 +49,11 @@ export function freeSlots(windows: Window[], busy: Interval[], now: string, tz: 
 /**
  * Greedy earliest-deadline-first placement. Each task gets at most one session per day
  * (spaced practice) in a first pass; a second pass allows more per day only if the
- * deadline would otherwise be missed. Returns placements and minutes that did not fit.
+ * deadline would otherwise be missed. `dayBudget` (local date → minutes still available
+ * that day, from the user's daily study budget) caps each day; days not in the map are
+ * uncapped. Returns placements and minutes that did not fit.
  */
-export function planSessions(tasks: PlanTask[], slots: Interval[], now: string, tz: string) {
+export function planSessions(tasks: PlanTask[], slots: Interval[], now: string, tz: string, dayBudget?: Map<string, number>) {
   const free = slots.map((s) => ({ start: Date.parse(s.start), end: Date.parse(s.end) }));
   const nowMs = Date.parse(now);
   const order = [...tasks].sort((a, b) =>
@@ -72,10 +74,12 @@ export function planSessions(tasks: PlanTask[], slots: Interval[], now: string, 
         if (start >= deadline) break;
         const day = localDate(start, tz);
         if (spaced && days.has(day)) continue;
-        const len = Math.floor((end - start) / MS);
+        const budget = dayBudget?.get(day) ?? Infinity;
+        const len = Math.min(Math.floor((end - start) / MS), budget);
         const want = Math.min(left, MAX_CHUNK);
         if (len < Math.min(want, MIN_CHUNK)) continue;
         const take = Math.min(want, len);
+        if (dayBudget?.has(day)) dayBudget.set(day, budget - take);
         placements.push({ task_id: t.id, start: iso(start), end: iso(start + take * MS) });
         days.add(day);
         left -= take;

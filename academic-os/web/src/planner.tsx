@@ -1,15 +1,14 @@
 import { useEffect, useState } from 'preact/hooks';
-import { api, type AutoPlanResult, type TodayItem } from './api';
-import { fmtDateTime, fmtTime, minutes, WEEKDAYS } from './format';
+import { api, type AutoPlanResult } from './api';
+import { fmtDateTime, minutes, WEEKDAYS } from './format';
 import type { AppCtx } from './main';
-import { RateButtons } from './topics';
 
 /** Shows what the last auto-plan did, including deadlines it could not fit. */
 function PlanResult({ r, ctx }: { r: AutoPlanResult; ctx: AppCtx }) {
-  if (!r.windows) return <p class="note">Set your study hours first (Study hours tab), then the planner can book sessions.</p>;
+  if (!r.windows) return <p class="note">Set your study hours first (Settings → Study hours), then the planner can book sessions.</p>;
   return (
     <div class={r.unplaced.length ? 'note' : 'muted small'}>
-      Planned {r.created} session{r.created === 1 ? '' : 's'} ({minutes(r.planned_minutes)}) for the next 14 days.
+      Planned {r.created} session{r.created === 1 ? '' : 's'} ({minutes(r.planned_minutes)}) for the next 14 days, within your daily study budget.
       {r.unestimated > 0 && ` ${r.unestimated} task(s) have no estimate, so they were skipped.`}
       {r.unplaced.length > 0 && (
         <>
@@ -45,55 +44,20 @@ export function PlanButton({ ctx }: { ctx: AppCtx }) {
   );
 }
 
-const KIND_LABEL: Record<TodayItem['kind'], string> = { session: 'Session', review: 'Review', due: 'Due', focus: 'Focus' };
-
-/** Overview's first card: today's work in order. */
-export function TodayCard({ items, ctx }: { items: TodayItem[]; ctx: AppCtx }) {
-  const act = async (fn: () => Promise<unknown>) => { try { await fn(); ctx.refresh(); } catch (e) { ctx.reportError(e); } };
-  return (
-    <section class="card today">
-      <div class="topic-head">
-        <h3 class="grow">Today</h3>
-        <PlanButton ctx={ctx} />
-      </div>
-      {items.length === 0 && <p class="muted small">Nothing left for today. Plan ahead, or rest.</p>}
-      <ol class="today-list">
-        {items.map((i) => (
-          <li key={`${i.kind}:${i.session_id ?? i.task_id ?? i.topic_id}`} class={`t-${i.kind}`}>
-            <span class="kind">{i.start_at ? fmtTime(i.start_at) : KIND_LABEL[i.kind]}</span>
-            <span class="grow">
-              {i.task_id ? <button class="link left" onClick={() => ctx.openTask(i.task_id!)}>{i.title}</button> : <strong>{i.title}</strong>}
-              <span class="muted small">{i.minutes ? ` · ${minutes(i.minutes)}` : ''}{i.note ? ` · ${i.note}` : ''}</span>
-            </span>
-            {i.kind === 'session' && i.session_id && (
-              <button class="small" onClick={() => act(() => api.updateSession(i.session_id!, { status: 'done' }))}>Done</button>
-            )}
-            {i.kind === 'review' && i.topic_id && i.task_id && (
-              <RateButtons label="Rate recall to finish this review" onRate={(r) => act(() => api.rateTopic(i.topic_id!, { rating: r, task_id: i.task_id! }))} />
-            )}
-            {i.kind === 'focus' && i.topic_id && (
-              <RateButtons label="Rate recall after studying" onRate={(r) => act(() => api.rateTopic(i.topic_id!, { rating: r }))} />
-            )}
-          </li>
-        ))}
-      </ol>
-    </section>
-  );
-}
-
 interface Row { weekday: number; start_time: string; end_time: string }
 const PRESET: Row[] = [0, 1, 2, 3, 4].map((d) => ({ weekday: d, start_time: '18:00', end_time: '21:00' }));
 
-export function StudyHoursView({ ctx }: { ctx: AppCtx }) {
+/** Settings card: weekly study hours, automatic re-planning, and a manual plan button. */
+export function StudyHoursCard({ ctx }: { ctx: AppCtx }) {
   const [rows, setRows] = useState<Row[] | null>(null);
-  const [auto, setAuto] = useState(false);
   const [saved, setSaved] = useState(false);
   useEffect(() => {
-    Promise.all([api.studyWindows(), api.settings()])
-      .then(([w, s]) => { setRows(w.map(({ weekday, start_time, end_time }) => ({ weekday, start_time, end_time }))); setAuto(s.auto_plan); })
+    api.studyWindows()
+      .then((w) => setRows(w.map(({ weekday, start_time, end_time }) => ({ weekday, start_time, end_time }))))
       .catch(ctx.reportError);
   }, []);
-  if (!rows) return <p class="muted">Loading…</p>;
+  if (!rows || !ctx.me) return <section class="card"><h3>Study hours</h3><p class="muted">Loading…</p></section>;
+  const me = ctx.me;
   const update = (i: number, patch: Partial<Row>) => { setSaved(false); setRows(rows.map((r, j) => (j === i ? { ...r, ...patch } : r))); };
   const total = rows.reduce((a, r) => {
     const [sh, sm] = r.start_time.split(':').map(Number) as [number, number];
@@ -104,8 +68,9 @@ export function StudyHoursView({ ctx }: { ctx: AppCtx }) {
     try { await api.setStudyWindows(rows); setSaved(true); ctx.refresh(); } catch (e) { ctx.reportError(e); }
   };
   return (
-    <section>
-      <p class="muted">When are you willing to study? The planner only books sessions inside these hours, around anything already in your calendar, with a 10-minute break between sessions.</p>
+    <section class="card">
+      <h3>Study hours</h3>
+      <p class="muted small">When are you willing to study? The planner books sessions only inside these hours, around anything already in your calendar, with a 10-minute break between sessions, and never more than your daily study time.</p>
       <ul class="plain hours">
         {rows.map((r, i) => (
           <li key={i} class="inline-form">
@@ -126,9 +91,9 @@ export function StudyHoursView({ ctx }: { ctx: AppCtx }) {
         <span class="muted small">{minutes(total)} a week{saved ? ' · saved' : ''}</span>
       </div>
       <label class="inline-form">
-        <input type="checkbox" checked={auto} onChange={async (e) => {
+        <input type="checkbox" checked={me.auto_plan} onChange={async (e) => {
           const v = (e.target as HTMLInputElement).checked;
-          try { setAuto((await api.updateSettings({ auto_plan: v })).auto_plan); } catch (err) { ctx.reportError(err); }
+          try { ctx.setMe(await api.updateMe(me.version, { auto_plan: v })); } catch (err) { ctx.reportError(err); }
         }} />
         Re-plan automatically every 6 hours (new tasks and Moodle deadlines get sessions by themselves)
       </label>

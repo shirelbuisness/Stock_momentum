@@ -12,27 +12,35 @@ class Stmt implements DbStatement {
   async all<T>() { return { results: this.prep().all(...this.params()) as T[] }; }
   async first<T>() { return (this.prep().get(...this.params()) as T | undefined) ?? null; }
   async run() { return { meta: { changes: Number(this.prep().run(...this.params()).changes) } }; }
-  runSync() { this.prep().run(...this.params()); }
+  runSync() { return { meta: { changes: Number(this.prep().run(...this.params()).changes) } }; }
 }
 
-export function createTestDb(): Db & { raw: DatabaseSync } {
+const MIGRATIONS = join(import.meta.dirname, '..', 'migrations');
+export const migrationFiles = () => readdirSync(MIGRATIONS).filter((f) => f.endsWith('.sql')).sort();
+export const applyMigration = (raw: DatabaseSync, file: string) => raw.exec(readFileSync(join(MIGRATIONS, file), 'utf8'));
+
+/** `upTo` (a migration file name) stops after that migration, to test upgrades of old data. */
+export function createTestDb(upTo?: string): Db & { raw: DatabaseSync } {
   const raw = new DatabaseSync(':memory:');
   raw.exec('PRAGMA foreign_keys = ON;');
-  const dir = join(import.meta.dirname, '..', 'migrations');
-  for (const f of readdirSync(dir).filter((f) => f.endsWith('.sql')).sort()) raw.exec(readFileSync(join(dir, f), 'utf8'));
+  for (const f of migrationFiles()) {
+    applyMigration(raw, f);
+    if (f === upTo) break;
+  }
   return {
     raw,
     prepare: (sql: string) => new Stmt(raw, sql),
     async batch(stmts: DbStatement[]) {
+      // Same contract as D1: one transaction, per-statement results in order.
       raw.exec('BEGIN');
       try {
-        for (const s of stmts) (s as Stmt).runSync();
+        const out = stmts.map((s) => (s as Stmt).runSync());
         raw.exec('COMMIT');
+        return out;
       } catch (e) {
         raw.exec('ROLLBACK');
         throw e;
       }
-      return [];
     },
   };
 }

@@ -12,6 +12,7 @@ export type SessionStatus = (typeof SESSION_STATUSES)[number];
 export type TaskSource = 'manual' | 'moodle';
 
 export interface Course {
+  version: number;
   id: string;
   name: string;
   code: string | null;
@@ -23,6 +24,7 @@ export interface Course {
 }
 
 export interface Task {
+  version: number;
   id: string;
   title: string;
   description: string | null;
@@ -55,6 +57,7 @@ export interface TaskFile {
 }
 
 export interface StudySession {
+  version: number;
   id: string;
   task_id: string;
   start_at: string;
@@ -69,7 +72,9 @@ export interface StudySession {
 }
 
 export interface RecurrenceRule {
+  version: number;
   id: string;
+  user_id: string;
   title: string;
   course_id: string | null;
   type: TaskType;
@@ -106,12 +111,14 @@ export interface SyncRun {
 
 export interface Topic {
   id: string;
+  user_id: string;
   course_id: string | null;
   name: string;
   notes: string | null;
   active: 0 | 1;
   review_interval_days: number | null;
   next_review_on: string | null;
+  version: number;
   created_at: string;
   updated_at: string;
 }
@@ -127,6 +134,7 @@ export interface TopicRating {
 
 export interface StudyWindow {
   id: string;
+  user_id: string;
   weekday: number;
   start_time: string;
   end_time: string;

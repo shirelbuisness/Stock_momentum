@@ -164,7 +164,7 @@ function TopicRow({ t, all, nameOf, onRate, act }: {
           <option value="">+ prerequisite…</option>
           {candidates.map((c) => <option key={c.id} value={c.id}>{c.name}{c.course_name ? ` (${c.course_name})` : ''}</option>)}
         </select>
-        <button class="small" onClick={() => act(() => api.updateTopic(t.id, { active: 0 }))} title="Stop reviews and hide from lists">Pause</button>
+        <button class="small" onClick={() => act(() => api.updateTopic(t.id, t.version, { active: 0 }))} title="Stop reviews and hide from lists">Pause</button>
         <button class="small danger" onClick={() => { if (confirm(`Delete topic “${t.name}” and its ratings?`)) act(() => api.deleteTopic(t.id)); }}>Delete</button>
       </div>
     </li>

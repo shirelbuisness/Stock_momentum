@@ -6,10 +6,14 @@ import {
 import { addDays, daysBetween, endOfLocalDay, localDate } from '../domain/time';
 import type { Topic, TopicRating } from '../domain/types';
 import { asObject, defined, read, ValidationError } from '../domain/validate';
+import { assertOwnCourse } from './courses';
 import { buildTask, getTask, insertTaskStatement } from './tasks';
-import { NotFoundError, updateStatement } from './util';
+import { ConflictError, NotFoundError, updateWhere } from './util';
 
-const UPDATABLE = ['course_id', 'name', 'notes', 'active', 'updated_at'] as const;
+// Topics are owned by user_id. Ratings, task links and prerequisites have no user_id:
+// they are owned through their topic, and every query below checks topics.user_id.
+
+const UPDATABLE = ['course_id', 'name', 'notes', 'active', 'updated_at', 'version'] as const;
 /** Task types that count as an exam for review timing and weak-area ranking. */
 const EXAM_TYPES = `('quiz', 'exam_prep')`;
 /** Length of a generated review task. */
@@ -17,9 +21,11 @@ export const REVIEW_MINUTES = 20;
 
 export function parseTopicInput(body: unknown, partial: boolean) {
   const o = asObject(body);
+  const name = read.string(o, 'name', { required: !partial, max: 200 });
+  if (name === null) throw new ValidationError('name', 'must not be empty');
   return defined({
-    name: read.string(o, 'name', { required: !partial, max: 200 }) ?? undefined,
-    course_id: read.string(o, 'course_id'),
+    name,
+    course_id: read.string(o, 'course_id', { max: 64 }),
     notes: read.string(o, 'notes', { max: 10_000 }),
     active: o.active === undefined ? undefined : o.active ? 1 : 0,
   });
@@ -30,58 +36,74 @@ export function parseRatingInput(body: unknown) {
   const o = asObject(body);
   const rating = read.int(o, 'rating', { min: 1, max: 5 });
   if (rating === undefined || rating === null) throw new ValidationError('rating', 'is required (1–5)');
-  return { rating, task_id: read.string(o, 'task_id') ?? null, session_id: read.string(o, 'session_id') ?? null };
+  return {
+    rating,
+    task_id: read.string(o, 'task_id', { max: 64 }) ?? null,
+    session_id: read.string(o, 'session_id', { max: 64 }) ?? null,
+  };
 }
 
-async function assertCourse(db: Db, courseId: string | null | undefined) {
-  if (!courseId) return;
-  if (!await db.prepare('SELECT id FROM courses WHERE id = ?').bind(courseId).first()) {
-    throw new ValidationError('course_id', 'unknown course');
-  }
-}
-
-export async function getTopic(db: Db, id: string): Promise<Topic> {
-  const t = await db.prepare('SELECT * FROM topics WHERE id = ?').bind(id).first<Topic>();
+export async function getTopic(db: Db, userId: string, id: string): Promise<Topic> {
+  const t = await db.prepare('SELECT * FROM topics WHERE id = ? AND user_id = ?').bind(id, userId).first<Topic>();
   if (!t) throw new NotFoundError('topic', id);
   return t;
 }
 
-export async function createTopic(db: Db, input: TopicInput, now: string): Promise<Topic> {
-  await assertCourse(db, input.course_id);
+export async function createTopic(db: Db, userId: string, input: TopicInput, now: string): Promise<Topic> {
+  await assertOwnCourse(db, userId, input.course_id);
   const t: Topic = {
-    id: newId(), course_id: input.course_id ?? null, name: input.name!, notes: input.notes ?? null,
-    active: (input.active ?? 1) as 0 | 1, review_interval_days: null, next_review_on: null, created_at: now, updated_at: now,
+    id: newId(), user_id: userId, course_id: input.course_id ?? null, name: input.name!, notes: input.notes ?? null,
+    active: (input.active ?? 1) as 0 | 1, review_interval_days: null, next_review_on: null, version: 1,
+    created_at: now, updated_at: now,
   };
   await db.prepare(
-    `INSERT INTO topics (id, course_id, name, notes, active, review_interval_days, next_review_on, created_at, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-  ).bind(t.id, t.course_id, t.name, t.notes, t.active, t.review_interval_days, t.next_review_on, now, now).run();
+    `INSERT INTO topics (id, user_id, course_id, name, notes, active, review_interval_days, next_review_on, version, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)`,
+  ).bind(t.id, userId, t.course_id, t.name, t.notes, t.active, t.review_interval_days, t.next_review_on, now, now).run();
   return t;
 }
 
-export async function updateTopic(db: Db, id: string, patch: TopicInput, now: string): Promise<Topic> {
-  await getTopic(db, id);
-  if (patch.course_id !== undefined) await assertCourse(db, patch.course_id);
-  const stmts: DbStatement[] = [updateStatement(db, 'topics', id, { ...patch, updated_at: now }, UPDATABLE)!];
-  // Pausing a topic removes its untouched pending review (same transaction).
-  if (patch.active === 0) stmts.push(deleteUntouchedReviews(db, id));
-  await db.batch(stmts);
-  return getTopic(db, id);
+/** Applies only at `expectedVersion`; pausing a topic also removes its untouched pending review. */
+export async function updateTopic(
+  db: Db, userId: string, id: string, patch: TopicInput, expectedVersion: number, now: string,
+): Promise<Topic> {
+  const cur = await getTopic(db, userId, id);
+  if (cur.version !== expectedVersion) throw new ConflictError(cur);
+  if (patch.course_id !== undefined) await assertOwnCourse(db, userId, patch.course_id);
+  const upd = updateWhere(db, 'topics', { ...patch, updated_at: now, version: expectedVersion + 1 }, UPDATABLE,
+    'id = ? AND user_id = ? AND version = ?', [id, userId, expectedVersion])!;
+  const stmts: DbStatement[] = [];
+  // Runs first, guarded by the same version check, so it only applies together with the edit.
+  if (patch.active === 0) stmts.push(deleteUntouchedReviews(db, userId, id, null, expectedVersion));
+  stmts.push(upd);
+  const results = await db.batch(stmts);
+  if (!results[results.length - 1]!.meta.changes) throw new ConflictError(await getTopic(db, userId, id));
+  return getTopic(db, userId, id);
 }
 
 /** Deletes the topic. Its untouched open review tasks go too; touched ones stay as plain tasks. */
-export async function deleteTopic(db: Db, id: string): Promise<void> {
-  await getTopic(db, id);
-  await db.batch([deleteUntouchedReviews(db, id), db.prepare('DELETE FROM topics WHERE id = ?').bind(id)]);
+export async function deleteTopic(db: Db, userId: string, id: string): Promise<void> {
+  await getTopic(db, userId, id);
+  await db.batch([
+    deleteUntouchedReviews(db, userId, id),
+    db.prepare('DELETE FROM topics WHERE id = ? AND user_id = ?').bind(id, userId),
+  ]);
 }
 
-/** Open review tasks for the topic that the user has not touched (same rule as recurrence). */
-function deleteUntouchedReviews(db: Db, topicId: string, exceptTaskId: string | null = null): DbStatement {
+/**
+ * Open review tasks for the topic that the user has never edited (version 1, no sessions
+ * they made themselves). `topicVersion`, when given, makes the delete conditional on the
+ * topic still being at that version.
+ */
+function deleteUntouchedReviews(
+  db: Db, userId: string, topicId: string, exceptTaskId: string | null = null, topicVersion: number | null = null,
+): DbStatement {
   return db.prepare(
-    `DELETE FROM tasks WHERE review_topic_id = ? AND status = 'todo' AND updated_at = created_at
+    `DELETE FROM tasks WHERE user_id = ? AND review_topic_id = ? AND status = 'todo' AND version = 1
        AND id IS NOT ?
-       AND NOT EXISTS (SELECT 1 FROM study_sessions s WHERE s.task_id = tasks.id)`,
-  ).bind(topicId, exceptTaskId);
+       AND NOT EXISTS (SELECT 1 FROM study_sessions s WHERE s.task_id = tasks.id AND (s.auto = 0 OR s.version > 1))
+       AND (? IS NULL OR EXISTS (SELECT 1 FROM topics WHERE id = ? AND user_id = ? AND version = ?))`,
+  ).bind(userId, topicId, exceptTaskId, topicVersion, topicId, userId, topicVersion);
 }
 
 // ---------------------------------------------------------------------------------------
@@ -97,23 +119,28 @@ export interface TopicSummary extends Topic, MasteryStats {
 
 interface ExamRow { id: string; title: string; course_id: string | null; due_at: string }
 
-async function loadAll(db: Db, tz: string, now: string) {
+async function loadAll(db: Db, userId: string, tz: string, now: string) {
   const [topics, ratings, edges, exams, examLinks] = await Promise.all([
     db.prepare(`SELECT t.*, c.name AS course_name FROM topics t LEFT JOIN courses c ON c.id = t.course_id
-                ORDER BY c.name COLLATE NOCASE, t.name COLLATE NOCASE`).all<Topic & { course_name: string | null }>(),
-    db.prepare('SELECT topic_id, rating, rated_at FROM topic_ratings').all<Rating & { topic_id: string }>(),
-    db.prepare('SELECT topic_id, requires_id FROM topic_prerequisites').all<{ topic_id: string; requires_id: string }>(),
+                WHERE t.user_id = ? ORDER BY c.name COLLATE NOCASE, t.name COLLATE NOCASE`)
+      .bind(userId).all<Topic & { course_name: string | null }>(),
+    db.prepare(`SELECT r.topic_id, r.rating, r.rated_at FROM topic_ratings r JOIN topics t ON t.id = r.topic_id
+                WHERE t.user_id = ?`).bind(userId).all<Rating & { topic_id: string }>(),
+    db.prepare(`SELECT p.topic_id, p.requires_id FROM topic_prerequisites p JOIN topics t ON t.id = p.topic_id
+                WHERE t.user_id = ?`).bind(userId).all<{ topic_id: string; requires_id: string }>(),
     db.prepare(`SELECT id, title, course_id, due_at FROM tasks
-                WHERE type IN ${EXAM_TYPES} AND status IN ('todo', 'in_progress') AND due_at IS NOT NULL AND due_at > ?
-                ORDER BY due_at`).bind(now).all<ExamRow>(),
+                WHERE user_id = ? AND type IN ${EXAM_TYPES} AND status IN ('todo', 'in_progress')
+                  AND due_at IS NOT NULL AND due_at > ? ORDER BY due_at`).bind(userId, now).all<ExamRow>(),
     db.prepare(`SELECT tt.task_id, tt.topic_id FROM task_topics tt JOIN tasks k ON k.id = tt.task_id
-                WHERE k.type IN ${EXAM_TYPES} AND k.status IN ('todo', 'in_progress')`).all<{ task_id: string; topic_id: string }>(),
+                WHERE k.user_id = ? AND k.type IN ${EXAM_TYPES} AND k.status IN ('todo', 'in_progress')`)
+      .bind(userId).all<{ task_id: string; topic_id: string }>(),
   ]);
   const ratingsBy = group(ratings.results, (r) => r.topic_id);
   const prereqBy = group(edges.results, (e) => e.topic_id);
   const linkedTopics = group(examLinks.results, (l) => l.task_id);
   const today = localDate(now, tz);
 
+  // An exam with linked topics covers those; an exam with none covers its whole course.
   // Exams are sorted by due_at, so the first match is the nearest.
   const examFor = (t: Topic): ExamRow | null => {
     for (const e of exams.results) {
@@ -137,13 +164,13 @@ async function loadAll(db: Db, tz: string, now: string) {
   return { summaries, edges: edges.results.map((e) => [e.topic_id, e.requires_id] as [string, string]), today };
 }
 
-export async function listTopics(db: Db, tz: string, now: string, f: { course_id?: string; all?: boolean } = {}) {
-  const { summaries } = await loadAll(db, tz, now);
+export async function listTopics(db: Db, userId: string, tz: string, now: string, f: { course_id?: string; all?: boolean } = {}) {
+  const { summaries } = await loadAll(db, userId, tz, now);
   return summaries.filter((t) => (f.all || t.active === 1) && (!f.course_id || t.course_id === f.course_id));
 }
 
-export async function getTopicSummary(db: Db, id: string, tz: string, now: string): Promise<TopicSummary> {
-  const t = (await loadAll(db, tz, now)).summaries.find((s) => s.id === id);
+export async function getTopicSummary(db: Db, userId: string, id: string, tz: string, now: string): Promise<TopicSummary> {
+  const t = (await loadAll(db, userId, tz, now)).summaries.find((s) => s.id === id);
   if (!t) throw new NotFoundError('topic', id);
   return t;
 }
@@ -161,8 +188,8 @@ export interface WeakArea {
  * Topics that need attention, most urgent first: topics with an exam within
  * EXAM_SOON_DAYS come first (nearest exam first), then the weakest.
  */
-export async function weakAreas(db: Db, tz: string, now: string, f: { course_id?: string } = {}): Promise<WeakArea[]> {
-  const { summaries, today } = await loadAll(db, tz, now);
+export async function weakAreas(db: Db, userId: string, tz: string, now: string, f: { course_id?: string } = {}): Promise<WeakArea[]> {
+  const { summaries, today } = await loadAll(db, userId, tz, now);
   const out: WeakArea[] = [];
   for (const t of summaries) {
     if (!t.active || (f.course_id && t.course_id !== f.course_id)) continue;
@@ -189,8 +216,8 @@ export interface PlanItem {
  * Suggested study order: prerequisites first; among topics free to study at the same
  * point, nearest exam first, then weakest first.
  */
-export async function studyPlan(db: Db, tz: string, now: string, f: { course_id?: string } = {}): Promise<PlanItem[]> {
-  const { summaries, edges } = await loadAll(db, tz, now);
+export async function studyPlan(db: Db, userId: string, tz: string, now: string, f: { course_id?: string } = {}): Promise<PlanItem[]> {
+  const { summaries, edges } = await loadAll(db, userId, tz, now);
   const byId = new Map(summaries.map((s) => [s.id, s]));
   const scope = summaries.filter((t) => t.active && (!f.course_id || t.course_id === f.course_id));
   const tie = (a: string, b: string) => {
@@ -211,49 +238,59 @@ export async function studyPlan(db: Db, tz: string, now: string, f: { course_id?
 
 /**
  * Records a rating and reschedules the topic's next review. When the rating is given
- * from the topic's own review task, that task is marked done in the same transaction.
- * An untouched pending review is replaced, since the new rating supersedes it.
- * Returns the updated topic and its prerequisites that are still weak (often the real gap).
+ * from the topic's own review task, that task is marked done in the same transaction
+ * (its version is bumped, so an editor open on it sees the change). An untouched pending
+ * review is replaced, since the new rating supersedes it. Returns the updated topic and
+ * its prerequisites that are still weak (often the real gap).
  */
 export async function rateTopic(
-  db: Db, id: string, input: ReturnType<typeof parseRatingInput>, tz: string, now: string,
+  db: Db, userId: string, id: string, input: ReturnType<typeof parseRatingInput>, tz: string, now: string,
 ): Promise<{ topic: TopicSummary; rating: TopicRating; weak_prerequisites: ReturnType<typeof brief>[] }> {
-  const topic = await getTopic(db, id);
-  const reviewTask = input.task_id ? await getTask(db, input.task_id) : null;
+  const topic = await getTopic(db, userId, id);
+  const task = input.task_id ? await getTask(db, userId, input.task_id) : null;
   if (input.session_id) {
-    const s = await db.prepare('SELECT task_id FROM study_sessions WHERE id = ?').bind(input.session_id).first<{ task_id: string }>();
+    const s = await db.prepare(
+      'SELECT s.task_id FROM study_sessions s JOIN tasks t ON t.id = s.task_id WHERE s.id = ? AND t.user_id = ?',
+    ).bind(input.session_id, userId).first<{ task_id: string }>();
     if (!s) throw new ValidationError('session_id', 'unknown session');
     if (input.task_id && s.task_id !== input.task_id) throw new ValidationError('session_id', 'belongs to another task');
   }
-  const summary = await getTopicSummary(db, id, tz, now);
+  const summary = await getTopicSummary(db, userId, id, tz, now);
   const today = localDate(now, tz);
   const interval = nextInterval(topic.review_interval_days, input.rating);
   const nextOn = nextReviewDate(today, interval, summary.exam_on);
   const rating: TopicRating = {
     id: newId(), topic_id: id, rating: input.rating, rated_at: now, task_id: input.task_id, session_id: input.session_id,
   };
-  const ownReview = reviewTask && reviewTask.review_topic_id === id ? reviewTask : null;
+  const ownReview = task && task.review_topic_id === id ? task : null;
   const stmts: DbStatement[] = [
     db.prepare('INSERT INTO topic_ratings (id, topic_id, rating, rated_at, task_id, session_id) VALUES (?, ?, ?, ?, ?, ?)')
       .bind(rating.id, id, rating.rating, now, rating.task_id, rating.session_id),
-    db.prepare('UPDATE topics SET review_interval_days = ?, next_review_on = ?, updated_at = ? WHERE id = ?')
-      .bind(interval, nextOn, now, id),
-    deleteUntouchedReviews(db, id, ownReview?.id ?? null),
+    // Review state is system-managed: it does not bump the topic's version, so a rating
+    // never makes an open topic editor stale.
+    db.prepare('UPDATE topics SET review_interval_days = ?, next_review_on = ?, updated_at = ? WHERE id = ? AND user_id = ?')
+      .bind(interval, nextOn, now, id, userId),
+    deleteUntouchedReviews(db, userId, id, ownReview?.id ?? null),
   ];
   if (ownReview && ownReview.status !== 'done') {
-    stmts.push(db.prepare(`UPDATE tasks SET status = 'done', completed_at = ?, updated_at = ? WHERE id = ?`).bind(now, now, ownReview.id));
+    stmts.push(
+      db.prepare(`UPDATE study_sessions SET status = 'skipped', updated_at = ?, version = version + 1
+                  WHERE task_id = ? AND status = 'planned' AND start_at > ?`).bind(now, ownReview.id, now),
+      db.prepare(`UPDATE tasks SET status = 'done', completed_at = ?, updated_at = ?, version = version + 1
+                  WHERE id = ? AND user_id = ?`).bind(now, now, ownReview.id, userId),
+    );
   }
   await db.batch(stmts);
-  await materializeReviews(db, tz, now);
-  const updated = await getTopicSummary(db, id, tz, now);
-  const all = await listTopics(db, tz, now, { all: true });
+  await materializeReviews(db, userId, tz, now);
+  const all = await listTopics(db, userId, tz, now, { all: true });
   const byId = new Map(all.map((t) => [t.id, t]));
+  const updated = byId.get(id)!;
   const weak = updated.prerequisites.map((p) => byId.get(p)!).filter((p) => p && isWeak(p)).map(brief);
   return { topic: updated, rating, weak_prerequisites: weak };
 }
 
-export async function listRatings(db: Db, topicId: string): Promise<TopicRating[]> {
-  await getTopic(db, topicId);
+export async function listRatings(db: Db, userId: string, topicId: string): Promise<TopicRating[]> {
+  await getTopic(db, userId, topicId);
   return (await db.prepare('SELECT * FROM topic_ratings WHERE topic_id = ? ORDER BY rated_at DESC LIMIT 100')
     .bind(topicId).all<TopicRating>()).results;
 }
@@ -263,33 +300,33 @@ export async function listRatings(db: Db, topicId: string): Promise<TopicRating[
  * at most REVIEWS_PER_DAY per day (overflow moves to later days; overdue ones land today).
  * At most one open review per topic. A topic whose review for the current due date was
  * already created (even if done or cancelled without a rating) is not re-created, so it
- * waits for a rating instead of nagging. Idempotent through uq_tasks_review.
+ * waits for a rating instead of nagging. Unrated topics that an exam within
+ * EXAM_COVER_DAYS covers get a first review. Idempotent through uq_tasks_review.
  */
-export async function materializeReviews(db: Db, tz: string, now: string): Promise<number> {
+export async function materializeReviews(db: Db, userId: string, tz: string, now: string): Promise<number> {
   const today = localDate(now, tz);
   const horizon = addDays(today, REVIEW_HORIZON_DAYS);
-  let { summaries } = await loadAll(db, tz, now);
-  // Nothing should reach exam day unseen: unrated topics an upcoming exam covers get a
-  // first review now (the daily cap spreads them out).
+  let { summaries } = await loadAll(db, userId, tz, now);
   const uncovered = summaries.filter((t) => t.active && t.next_review_on === null && t.ratings === 0 && t.exam_on &&
     daysBetween(today, t.exam_on) >= 0 && daysBetween(today, t.exam_on) <= EXAM_COVER_DAYS);
   if (uncovered.length) {
-    await db.batch(uncovered.map((t) =>
-      db.prepare('UPDATE topics SET next_review_on = ? WHERE id = ? AND next_review_on IS NULL').bind(today, t.id)));
-    ({ summaries } = await loadAll(db, tz, now));
+    await db.batch(uncovered.map((t) => db.prepare(
+      'UPDATE topics SET next_review_on = ? WHERE id = ? AND user_id = ? AND next_review_on IS NULL',
+    ).bind(today, t.id, userId)));
+    ({ summaries } = await loadAll(db, userId, tz, now));
   }
   const candidates = (await db.prepare(
     `SELECT t.id FROM topics t
-     WHERE t.active = 1 AND t.next_review_on IS NOT NULL AND t.next_review_on <= ?
+     WHERE t.user_id = ? AND t.active = 1 AND t.next_review_on IS NOT NULL AND t.next_review_on <= ?
        AND NOT EXISTS (SELECT 1 FROM tasks k WHERE k.review_topic_id = t.id
                        AND (k.occurrence_date >= t.next_review_on OR k.status IN ('todo', 'in_progress')))`,
-  ).bind(horizon).all<{ id: string }>()).results;
+  ).bind(userId, horizon).all<{ id: string }>()).results;
   if (!candidates.length) return 0;
   const byId = new Map(summaries.map((s) => [s.id, s]));
   const takenRows = (await db.prepare(
     `SELECT occurrence_date AS d, COUNT(*) AS n FROM tasks
-     WHERE review_topic_id IS NOT NULL AND occurrence_date BETWEEN ? AND ? GROUP BY occurrence_date`,
-  ).bind(today, horizon).all<{ d: string; n: number }>()).results;
+     WHERE user_id = ? AND review_topic_id IS NOT NULL AND occurrence_date BETWEEN ? AND ? GROUP BY occurrence_date`,
+  ).bind(userId, today, horizon).all<{ d: string; n: number }>()).results;
   const due: DueReview[] = candidates.map(({ id }) => {
     const t = byId.get(id)!;
     return { topic_id: id, due_on: t.next_review_on!, exam_on: t.exam_on, mastery: t.mastery };
@@ -299,26 +336,36 @@ export async function materializeReviews(db: Db, tz: string, now: string): Promi
   for (const [topicId, date] of plan) {
     const t = byId.get(topicId)!;
     const examSoon = t.exam_on !== null && daysBetween(today, t.exam_on) <= 7;
-    stmts.push(insertTaskStatement(db, buildTask({
-      title: `${t.ratings ? 'Review' : 'First review'}: ${t.name}`, type: 'revision', course_id: t.course_id, estimated_minutes: REVIEW_MINUTES,
-      due_at: endOfLocalDay(date, tz), priority: examSoon ? 1 : 2, occurrence_date: date, review_topic_id: topicId,
+    stmts.push(insertTaskStatement(db, userId, buildTask({
+      title: `${t.ratings ? 'Review' : 'First review'}: ${t.name}`, type: 'revision', course_id: t.course_id,
+      estimated_minutes: REVIEW_MINUTES, due_at: endOfLocalDay(date, tz), priority: examSoon ? 1 : 2,
+      occurrence_date: date, review_topic_id: topicId,
     }, now), true));
   }
   if (stmts.length) await db.batch(stmts);
   return stmts.length;
 }
 
+/** Cron: creates due review tasks for every user, in each user's own timezone. */
+export async function materializeReviewsAll(db: Db, now: string): Promise<number> {
+  const users = (await db.prepare('SELECT id, timezone FROM users').all<{ id: string; timezone: string }>()).results;
+  let n = 0;
+  for (const u of users) n += await materializeReviews(db, u.id, u.timezone, now);
+  return n;
+}
+
 // ---------------------------------------------------------------------------------------
 // Prerequisites and task ↔ topic links.
 
-export async function addPrerequisite(db: Db, topicId: string, body: unknown, now: string): Promise<{ ok: true }> {
-  const requiresId = read.string(asObject(body), 'requires_id', { required: true })!;
-  await getTopic(db, topicId);
-  if (!await db.prepare('SELECT id FROM topics WHERE id = ?').bind(requiresId).first()) {
+export async function addPrerequisite(db: Db, userId: string, topicId: string, body: unknown, now: string): Promise<{ ok: true }> {
+  const requiresId = read.string(asObject(body), 'requires_id', { required: true, max: 64 })!;
+  await getTopic(db, userId, topicId);
+  if (!await db.prepare('SELECT id FROM topics WHERE id = ? AND user_id = ?').bind(requiresId, userId).first()) {
     throw new ValidationError('requires_id', 'unknown topic');
   }
-  const edges = (await db.prepare('SELECT topic_id, requires_id FROM topic_prerequisites').all<{ topic_id: string; requires_id: string }>())
-    .results.map((e) => [e.topic_id, e.requires_id] as [string, string]);
+  const edges = (await db.prepare(
+    `SELECT p.topic_id, p.requires_id FROM topic_prerequisites p JOIN topics t ON t.id = p.topic_id WHERE t.user_id = ?`,
+  ).bind(userId).all<{ topic_id: string; requires_id: string }>()).results.map((e) => [e.topic_id, e.requires_id] as [string, string]);
   if (wouldCycle(edges, topicId, requiresId)) {
     throw new ValidationError('requires_id', 'would create a loop: that topic already depends on this one');
   }
@@ -327,34 +374,40 @@ export async function addPrerequisite(db: Db, topicId: string, body: unknown, no
   return { ok: true };
 }
 
-export async function removePrerequisite(db: Db, topicId: string, requiresId: string): Promise<void> {
-  const r = await db.prepare('DELETE FROM topic_prerequisites WHERE topic_id = ? AND requires_id = ?').bind(topicId, requiresId).run();
+export async function removePrerequisite(db: Db, userId: string, topicId: string, requiresId: string): Promise<void> {
+  const r = await db.prepare(
+    `DELETE FROM topic_prerequisites WHERE topic_id = ? AND requires_id = ?
+       AND topic_id IN (SELECT id FROM topics WHERE user_id = ?)`,
+  ).bind(topicId, requiresId, userId).run();
   if (!r.meta.changes) throw new NotFoundError('prerequisite', `${topicId}→${requiresId}`);
 }
 
-export async function getTaskTopics(db: Db, taskId: string): Promise<Topic[]> {
-  await getTask(db, taskId);
+export async function getTaskTopics(db: Db, userId: string, taskId: string): Promise<Topic[]> {
+  await getTask(db, userId, taskId);
   return (await db.prepare(
-    `SELECT t.* FROM topics t JOIN task_topics tt ON tt.topic_id = t.id WHERE tt.task_id = ? ORDER BY t.name COLLATE NOCASE`,
-  ).bind(taskId).all<Topic>()).results;
+    `SELECT t.* FROM topics t JOIN task_topics tt ON tt.topic_id = t.id
+     WHERE tt.task_id = ? AND t.user_id = ? ORDER BY t.name COLLATE NOCASE`,
+  ).bind(taskId, userId).all<Topic>()).results;
 }
 
 /** Replaces the set of topics a task covers. */
-export async function setTaskTopics(db: Db, taskId: string, body: unknown): Promise<Topic[]> {
-  await getTask(db, taskId);
+export async function setTaskTopics(db: Db, userId: string, taskId: string, body: unknown): Promise<Topic[]> {
+  await getTask(db, userId, taskId);
   const ids = asObject(body).topic_ids;
   if (!Array.isArray(ids) || !ids.every((x) => typeof x === 'string') || ids.length > 200) {
     throw new ValidationError('topic_ids', 'must be an array of topic ids');
   }
   const unique = [...new Set(ids as string[])];
   for (const id of unique) {
-    if (!await db.prepare('SELECT id FROM topics WHERE id = ?').bind(id).first()) throw new ValidationError('topic_ids', `unknown topic ${id}`);
+    if (!await db.prepare('SELECT id FROM topics WHERE id = ? AND user_id = ?').bind(id, userId).first()) {
+      throw new ValidationError('topic_ids', 'unknown topic');
+    }
   }
   await db.batch([
     db.prepare('DELETE FROM task_topics WHERE task_id = ?').bind(taskId),
     ...unique.map((id) => db.prepare('INSERT INTO task_topics (task_id, topic_id) VALUES (?, ?)').bind(taskId, id)),
   ]);
-  return getTaskTopics(db, taskId);
+  return getTaskTopics(db, userId, taskId);
 }
 
 function group<T>(rows: T[], key: (r: T) => string): Map<string, T[]> {

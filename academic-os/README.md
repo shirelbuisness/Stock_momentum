@@ -8,19 +8,24 @@ A personal academic planning system: courses, tasks, scheduled study sessions, r
 
 | Area | State |
 |---|---|
-| Courses, tasks, sessions, recurrence: model, migrations, API, UI | Working. Tested in unit tests and end-to-end in the local Workers runtime |
-| Core 3: topics, mastery ratings, weak areas, exam-aware spaced reviews, prerequisites and study order | Working. Unit tests + checked end-to-end in the local Workers runtime |
-| Core 4: study hours, auto-planner, exam coverage of unrated topics, Today plan | Working. Unit tests + checked end-to-end in the local Workers runtime |
-| Integration boundary (`SourceAdapter` → three-way merge, tombstones, missing flags, sync log) | Working, tested with hand-written fixtures |
-| Moodle iCal adapter | Written and tested against a generic RFC 5545 fixture. **Not verified on TAU data**, and off until `MOODLE_ICAL_URL` is set |
-| Files (R2), PWA/offline, Moodle REST, visual design | Not started |
+| Courses (manual, any institution or none), tasks, sessions, recurrence | Working; unit, API and browser tests |
+| Per-user workspaces (owner on every row, enforced in every query) | Working; cross-user isolation tests |
+| Optimistic concurrency (version on every mutable record; stale writes get 409) | Working; multi-device regression tests and a browser conflict check |
+| Per-user calendar connections (encrypted feed URL, owner-bound) | Working with tests; the Moodle calendar export itself is **not verified on real data** |
+| Legacy-data claim (explicit, owner-only, one-time, atomic) | Working; tested with a forced mid-transaction failure |
+| "Today": quick add, suggested focus, pace needed per day, missed-session recovery, course balance | Working, rule-based and transparent |
+| Export: full JSON backup, `.ics` calendar file | Working (standard downloads) |
+| Integration boundary (`SourceAdapter` → three-way merge) | Working, tested with hand-written fixtures |
+| Core 3: topics, 1–5 recall ratings, mastery, weak areas, exam-aware spaced reviews, prerequisites and study order | Working; unit + repository tests, API checked by hand end-to-end in the local Workers runtime |
+| Core 4: weekly study hours, auto-planner within the daily budget (button or 6-hourly cron), focus topic on Today | Working; unit + repository tests, API checked by hand end-to-end in the local Workers runtime |
+| Public sign-up, file storage, offline/PWA, visual design | Not started (see "Before going public") |
 
 ## Architecture
 
 One Cloudflare Worker serves the UI (static assets) and the JSON API (`/api/*`). It also runs a 6-hourly cron that rolls recurring occurrences forward and syncs Moodle when that is configured. Data lives in one D1 (SQLite) database. Cloudflare Access sits in front for login.
 
 ```
-src/domain/   pure logic: types, validation, timezone math, recurrence, workload, mastery (Core 3)
+src/domain/   pure logic: types, validation, timezone math, recurrence, workload
 src/repo/     SQL for courses, tasks, sessions, recurrence rules, overview
 src/sync/     integration boundary: types.ts (SourceAdapter), merge.ts, ical.ts, moodle-ical.ts
 src/worker/   HTTP router (api.ts), Access JWT check (auth.ts), entry + cron (index.ts)
@@ -32,11 +37,8 @@ test/         vitest; real migrations on node:sqlite through a D1-shaped adapter
 Key rules:
 - **Task ≠ session.** A task has an estimate. Sessions are time blocks for doing it. Remaining effort = estimate − done sessions (actual minutes if recorded), and unscheduled = remaining − future planned sessions. Completing a task skips its future planned sessions.
 - **Recurrence** creates real, individual task rows (plus a planned session when a time is set) only 21 days ahead. It never backfills the past and is idempotent through a unique `(rule, date)` index. Editing or deleting a rule regenerates or removes only occurrences you have not touched.
-- **Sync ownership.** Moodle owns title, type, deadline, link, description and course. You own status, priority, estimate, notes, sessions and files. Each Moodle-owned field gets a three-way merge: if you didn't change it, it follows Moodle; if you did, your value stays and a conflict is recorded. Items missing upstream are flagged, never deleted. Tasks you delete are never resurrected.
-- **Topics and mastery (Core 3).** You rate a topic 1–5 (1 = couldn't recall, 3 = with effort, 5 = could teach it). Mastery is a recency-weighted mean (a rating's weight halves every 30 days); below 3 or unrated counts as weak. Reviews follow a 1/3/7/14/30-day ladder (≤ 2 resets, 3 holds, 4–5 climbs), pulled in to the day before an upcoming exam. Review tasks are created 3 days ahead, at most 6 per day, one open per topic. An exam or quiz task with no linked topics covers its whole course. Prerequisites form a loop-free graph; the study order puts prerequisites first, then nearest exam, then weakest.
-- **Auto-planner (Core 4).** You set weekly study hours once. "Plan my next 2 weeks" (or the 6-hourly cron, if turned on) books sessions for open tasks' unscheduled effort inside those hours: earliest deadline first, 25–90 min chunks, 10-min breaks, at most one session per task per day unless a deadline needs more, never before a review's own date. It replaces only its own untouched future sessions (`study_sessions.auto = 1`); anything you created or edited is kept and treated as busy. Deadlines it cannot meet are reported.
-- **Today plan.** Overview opens with one ordered list: today's remaining sessions, due reviews, tasks due today or overdue, and one focus topic (weakest before the nearest exam).
-- Times are stored as UTC instants. Recurrence uses local dates in `Asia/Jerusalem`, so DST is handled.
+- **Sync ownership.** The source (a calendar feed) owns title, type, deadline, link, description and course. You own status, priority, estimate, notes, sessions and files. Each Moodle-owned field gets a three-way merge: if you didn't change it, it follows Moodle; if you did, your value stays and a conflict is recorded. Items missing upstream are flagged, never deleted. Tasks you delete are never resurrected.
+- Times are stored as UTC instants. Recurrence and "today" use local dates in each user's own timezone, so DST is handled.
 
 ### Why Cloudflare
 
@@ -66,10 +68,39 @@ npm run check                           # typecheck + tests + build + deploy dry
 1. Run `npx wrangler login`, then `npx wrangler d1 create academic-os`, and put the printed id into `wrangler.jsonc`.
 2. Run `npm run db:migrate:remote`, then `npm run deploy`.
 3. In Cloudflare Zero Trust, create a self-hosted Access application for the Worker's custom domain, with a policy that allows only your e-mail. Put its AUD tag and team domain into `ACCESS_AUD` and `ACCESS_TEAM_DOMAIN` and your address into `ALLOWED_EMAILS` (Worker variables). All three are required: without them, the API returns 503. `workers_dev` is off, so the only route in is the Access-protected one.
-4. Only after the Moodle probe passes: run `npx wrangler secret put MOODLE_ICAL_URL`.
-5. Backups: D1 Time Travel, plus `npx wrangler d1 export academic-os --remote --output backup.sql` whenever you want an offline copy.
+4. Create the integration key: `openssl rand -base64 32 | npx wrangler secret put INTEGRATION_KEY`. Without it, calendar connections are unavailable (nothing is stored in clear).
+   **Calendar feeds are off until you set `ICAL_ALLOWED_HOSTS`** (a comma-separated list of exact host names, for example `calendar.example.edu`). Feeds can only point to listed hosts, and the list is checked again before every request. This is a deliberate fail-closed default: the Worker must not fetch arbitrary URLs for authenticated users.
+5. Optional, to restore data from before accounts existed: set `LEGACY_OWNER_EMAIL` to your address, sign in, then use Settings → "Claim unowned data" once.
+7. Backups: D1 Time Travel, plus `npx wrangler d1 export academic-os --remote --output backup.sql` whenever you want an offline copy.
 
-## iPad and phone (planned, honest limits)
+## Devices
 
-- The app is a responsive web app. Add it to the Home Screen on iPad and iPhone.
-- iOS does not let a web app (or any app, without the user acting) write into the Files app in the background. The cloud can collect files while the iPad is offline, once file access exists (see feasibility). Getting them into Files is always a user action: tap a course's **Download all** to get a zip, then save to Files, where it unzips into a folder for that course. An iOS Shortcut can automate the "save to folder" step, but you still start it.
+A responsive web app: standard HTML, CSS and JS only, with no platform-specific APIs.
+
+| Level | What it covers |
+|---|---|
+| **Verified by automated tests** | Server logic, data isolation, migrations (unit and API tests); one keyboard-only flow (open a task, focus trap, Escape returns focus); `.ics`/`.json` downloads; recovery action. Run in Chromium against the local Workers runtime. |
+| **Simulated only** (Chromium device emulation, `scratchpad` audit) | No horizontal overflow and touch targets ≥ 32 px on 320 px phone, iPhone 13, Pixel 7, 768 px tablet portrait, iPad Pro 11 / Galaxy Tab S4 landscape, 600/900 px intermediate, 1366 and 1920 desktop, for every view and the task dialog. |
+| **Not tested** | Real Safari/WebKit and Firefox engines, real iOS/iPadOS/Android/ChromeOS devices, on-screen keyboards, screen readers, browser zoom at 200%, the native date/time pickers on each platform. |
+
+Files: the server has no file storage yet. Tasks hold links. Exports are plain downloads, which every browser saves to its normal download location. A web app cannot write into a device's file system in the background on any platform, so a future "download course files" feature will also be a user-started download, for example a zip per course.
+
+## Accounts, concurrency and integrations
+
+- **Ownership.** Every row belongs to one user. Every query filters by owner, and child rows (sessions, files) are reached only through a task that was verified as the caller's. A request without a valid identity never reaches the data layer (`authenticate` fails closed: 401/403/503).
+- **Legacy rows.** Rows created before accounts have no owner and are invisible to everyone. Signing in never assigns them. Only `LEGACY_OWNER_EMAIL` can claim them, once (a single-row claim table), in one transaction that rolls back on any failure.
+- **Concurrency.** Every mutable record carries a `version`. Updates must send the version they read. A stale update gets `409` with the current record and changes nothing; a missing version gets `428`. Side effects (for example, skipping sessions when a task is completed) are guarded by the same version check. Calendar imports bump the version, so an open editor sees the change instead of overwriting it.
+- **Calendar feeds (outbound fetch).** A feed URL must be `https`, have no credentials and no explicit port, name a public host (no IP literal, no single-label or localhost name), and its host must be in `ICAL_ALLOWED_HOSTS`. The check runs on input and again before every request. Redirects are not followed. Each request has a 10 s timeout, the body is capped at 2 MiB (streamed, cut off at the cap), and an import is refused above 500 events. Errors are reported as fixed codes (`feed_unreachable`, `feed_redirect`, `feed_not_calendar`, …). No URL and no response text is stored, logged, or returned. A run holds a per-integration lease (5 min, expires on its own), and a manual "Sync now" is refused within 5 minutes of the last sync. The URL is sealed with AES-256-GCM under `INTEGRATION_KEY` and bound to its owner and row, so a copied ciphertext fails to open.
+- **Known limits of this approach.** The Workers runtime does not let code pin the IP address it connects to, so DNS answers for an allowed name are trusted as the platform gives them (no DNS-rebinding protection beyond that). The allowlist is exact-match, and because redirects are not followed, an allowed host cannot send the Worker on to a second destination. Whether the platform itself blocks requests to private address space was not verified in this environment.
+
+- **Planning.** "Suggested focus" uses ordered rules, not a score: overdue work; then deadline work by the daily amount it still needs; then undated work by priority, favouring the least-studied course. Suggestions are capped by the daily study budget minus what is already planned today.
+
+### Before going public
+
+1. **Sign-up and account deletion**, with their own identity provider. Account deletion must remove all of a user's rows (rows cascade from `users`).
+2. **Rate limits and quotas** per user; free-tier limits are shared.
+3. **Delete is not versioned.** Deleting a task that another device just edited deletes it. Acceptable for a single student; revisit for shared data.
+4. **Key rotation** for `INTEGRATION_KEY` (the schema stores `key_id`; the loader supports one key today). Rotating the key without a re-seal step makes every stored feed unreadable; users then reconnect.
+5. **Migrations are not atomic across files.** A migration file is one or more statements; D1 batches are transactional, but applying a file that fails part-way can leave the schema partly changed. Recovery: check `d1_migrations` and the schema (`wrangler d1 execute … --command ".schema"`), finish or undo the partial change by hand, then re-apply. Keep each new migration to one logical change and additive where possible.
+6. **Availability** is a single daily number. Per-weekday or per-date availability needs its own table and UI.
+7. **Backups**: D1 Time Travel plus the JSON export. Add a scheduled off-platform export before real data matters.

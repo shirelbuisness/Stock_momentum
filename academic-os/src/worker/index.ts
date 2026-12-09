@@ -1,65 +1,58 @@
 import { DEFAULT_TZ } from '../domain/time';
 import { materializeAll } from '../repo/recurrences';
-import { materializeReviews } from '../repo/topics';
-import { autoPlan, getSettings } from '../repo/planner';
-import { runSync } from '../sync/merge';
-import { MoodleIcalAdapter } from '../sync/moodle-ical';
-import { handleApi, type ApiContext } from './api';
+import { autoPlanAll } from '../repo/planner';
+import { materializeReviewsAll } from '../repo/topics';
+import { resolveUser, type Identity } from '../repo/users';
+import { loadKeyRing, type KeyRing } from '../sync/secrets';
+import { syncDueIntegrations } from '../sync/integrations';
+import { parseAllowedHosts } from '../sync/url-policy';
+import { handleApi } from './api';
 import { verifyAccessJwt } from './auth';
 
 export interface Env {
   DB: D1Database;
   ASSETS: Fetcher;
+  /** Default timezone for newly created users (each user can change theirs). */
   TIMEZONE?: string;
   /** Cloudflare Access: https://<team>.cloudflareaccess.com and the application AUD tag. */
   ACCESS_TEAM_DOMAIN?: string;
   ACCESS_AUD?: string;
-  /** Required. Comma-separated e-mails allowed, checked in addition to the Access policy (defence in depth). */
+  /** Required. Comma-separated e-mails allowed, checked in addition to the Access policy. */
   ALLOWED_EMAILS?: string;
-  /** Local development only (.dev.vars). Never set in production. */
+  /** Local development only (.dev.vars). Honoured on localhost only. */
   DEV_NO_AUTH?: string;
-  /** Secret (wrangler secret put). Moodle calendar export URL; enables background sync. */
-  MOODLE_ICAL_URL?: string;
-  MOODLE_SOURCE?: string;
+  /** Secret. Base64 of 32 random bytes; seals per-user integration URLs (AES-GCM). */
+  INTEGRATION_KEY?: string;
+  /** Optional. The one identity allowed to claim pre-multi-user rows (once). */
+  LEGACY_OWNER_EMAIL?: string;
+  /** Comma-separated exact calendar host names users may connect. Unset = no feeds (fail closed). */
+  ICAL_ALLOWED_HOSTS?: string;
 }
 
-function context(env: Env): ApiContext {
-  const tz = env.TIMEZONE || DEFAULT_TZ;
-  const adapter = moodleAdapter(env, tz);
-  return {
-    db: env.DB,
-    tz,
-    now: () => new Date().toISOString(),
-    syncNow: adapter ? () => runSync(env.DB, adapter) : undefined,
-  };
-}
+const DEV_IDENTITY: Identity = { subject: 'dev:local', email: 'dev@localhost' };
 
-function moodleAdapter(env: Env, tz: string) {
-  if (!env.MOODLE_ICAL_URL) return null;
-  return new MoodleIcalAdapter(env.MOODLE_SOURCE || 'moodle:tau:2026', env.MOODLE_ICAL_URL, tz);
-}
-
-async function authorize(req: Request, env: Env): Promise<Response | null> {
+/**
+ * Returns the verified identity, or a Response refusing the request. Fails closed:
+ * a missing, malformed, unverifiable, or not-allowed token never reaches the data layer.
+ */
+export async function authenticate(req: Request, env: Env, fetchFn: typeof fetch = fetch): Promise<Identity | Response> {
   if (env.DEV_NO_AUTH === '1') {
     const host = new URL(req.url).hostname;
-    if (host === 'localhost' || host === '127.0.0.1') return null;
+    if (host === 'localhost' || host === '127.0.0.1') return DEV_IDENTITY;
     return new Response('DEV_NO_AUTH is only honoured on localhost', { status: 403 });
   }
   const allowedEmails = env.ALLOWED_EMAILS?.split(',').map((s) => s.trim().toLowerCase()).filter(Boolean) ?? [];
-  // Fail closed: without an explicit allow-list, a too-broad Access policy (e.g. "any
-  // e-mail with a one-time PIN") would expose all data to anyone who can receive e-mail.
   if (!env.ACCESS_TEAM_DOMAIN || !env.ACCESS_AUD || !allowedEmails.length) {
     return new Response('server not configured: ACCESS_TEAM_DOMAIN / ACCESS_AUD / ALLOWED_EMAILS missing', { status: 503 });
   }
   const token = req.headers.get('cf-access-jwt-assertion');
   if (!token) return new Response('unauthorized', { status: 401 });
   try {
-    await verifyAccessJwt(token, {
-      teamDomain: env.ACCESS_TEAM_DOMAIN,
-      audience: env.ACCESS_AUD,
-      allowedEmails,
+    const id = await verifyAccessJwt(token, {
+      teamDomain: env.ACCESS_TEAM_DOMAIN, audience: env.ACCESS_AUD, allowedEmails, fetchFn,
     });
-    return null;
+    // Namespaced by issuer so a future second identity provider cannot collide.
+    return { subject: `access:${id.sub}`, email: id.email };
   } catch {
     return new Response('forbidden', { status: 403 });
   }
@@ -69,25 +62,36 @@ export default {
   async fetch(req: Request, env: Env): Promise<Response> {
     const url = new URL(req.url);
     if (!url.pathname.startsWith('/api/')) return env.ASSETS.fetch(req);
-    const denied = await authorize(req, env);
-    if (denied) return denied;
+    const identity = await authenticate(req, env);
+    if (identity instanceof Response) return identity;
     // State-changing requests must be JSON: blocks cross-site form posts (CSRF) because
     // a JSON content type forces a CORS preflight, which this API never approves.
     if (req.method !== 'GET' && req.method !== 'DELETE' && !req.headers.get('content-type')?.startsWith('application/json')) {
       return new Response('expected application/json', { status: 415 });
     }
-    return handleApi(context(env), req);
+    const now = () => new Date().toISOString();
+    const user = await resolveUser(env.DB, identity, env.TIMEZONE || DEFAULT_TZ, now());
+    let ring: KeyRing | null;
+    try {
+      ring = await loadKeyRing(env.INTEGRATION_KEY);
+    } catch {
+      return new Response('server misconfigured: INTEGRATION_KEY is invalid', { status: 503 });
+    }
+    return handleApi({
+      db: env.DB, user, now, ring, legacyOwnerEmail: env.LEGACY_OWNER_EMAIL,
+      icalAllowedHosts: parseAllowedHosts(env.ICAL_ALLOWED_HOSTS),
+    }, req);
   },
 
   async scheduled(_event: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
-    const tz = env.TIMEZONE || DEFAULT_TZ;
     ctx.waitUntil((async () => {
-      await materializeAll(env.DB, new Date().toISOString());
-      await materializeReviews(env.DB, tz, new Date().toISOString());
-      const adapter = moodleAdapter(env, tz);
-      if (adapter) await runSync(env.DB, adapter);
-      // After sync, so new Moodle deadlines get planned in the same run.
-      if ((await getSettings(env.DB)).auto_plan) await autoPlan(env.DB, tz, new Date().toISOString());
+      const now = new Date();
+      await materializeAll(env.DB, now.toISOString());
+      const ring = await loadKeyRing(env.INTEGRATION_KEY).catch(() => null);
+      if (ring) await syncDueIntegrations(env.DB, ring, now, { allowedHosts: parseAllowedHosts(env.ICAL_ALLOWED_HOSTS) });
+      // After sync, so new deadlines get reviews and sessions in the same run.
+      await materializeReviewsAll(env.DB, now.toISOString());
+      await autoPlanAll(env.DB, now.toISOString());
     })());
   },
 } satisfies ExportedHandler<Env>;
