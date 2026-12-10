@@ -130,4 +130,3 @@ ul.topics.card { padding: 4px 12px; }
 
 .error { color: var(--danger); }
 .quiz-link { display: inline-flex; align-items: center; gap: 4px; margin: 6px 0; text-decoration: none; }
-}
