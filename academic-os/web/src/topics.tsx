@@ -4,7 +4,6 @@ import type { Task, Topic } from '../../src/domain/types';
 import { api, type PlanItem, type RateResult, type TopicBrief, type TopicSummary, type WeakArea } from './api';
 import { fmtDate } from './format';
 import type { AppCtx } from './main';
-import { QuizzesCard, ReviewQuiz } from './quizzes';
 
 const REASON: Record<WeakArea['reasons'][number], string> = {
   unrated: 'not rated yet', low_mastery: 'low mastery', review_overdue: 'review overdue', stale: 'not rated in 30+ days',
@@ -97,8 +96,7 @@ export function TopicsView({ ctx }: { ctx: AppCtx }) {
           <button type="submit" class="primary">Add topic</button>
         </form>
       </div>
-      <QuizzesCard ctx={ctx} courseId={course} />
-      <p class="muted small">Or rate recall yourself after studying: {Object.entries(RATING_LABELS).map(([k, v]) => `${k} = ${v}`).join(' · ')}.</p>
+      <p class="muted small">Rate recall after studying or after the topic's quiz: {Object.entries(RATING_LABELS).map(([k, v]) => `${k} = ${v}`).join(' · ')}.</p>
       <PrereqHint result={last} />
       {!topics ? <p class="muted">Loading…</p> : topics.length === 0 ? <p class="muted">No topics yet. Add the topics of a course to track mastery and get review reminders.</p> : (
         <div class="cols">
@@ -169,7 +167,42 @@ function TopicRow({ t, all, nameOf, onRate, act }: {
         <button class="small" onClick={() => act(() => api.updateTopic(t.id, t.version, { active: 0 }))} title="Stop reviews and hide from lists">Pause</button>
         <button class="small danger" onClick={() => { if (confirm(`Delete topic “${t.name}” and its ratings?`)) act(() => api.deleteTopic(t.id)); }}>Delete</button>
       </div>
+      <div class="meta small">
+        {t.quiz_url && <QuizLink url={t.quiz_url} />}
+        <QuizUrlEdit t={t} act={act} />
+      </div>
     </li>
+  );
+}
+
+/** Opens the topic's quiz (Moodle or anywhere else) in a new tab. */
+export function QuizLink({ url, primary }: { url: string; primary?: boolean }) {
+  let host = url;
+  try { host = new URL(url).hostname; } catch { /* shown as is */ }
+  return (
+    <a class={`button small quiz-link${primary ? ' primary' : ''}`} href={url} target="_blank" rel="noopener noreferrer" title={url}>
+      Open quiz ↗ <span class="muted small">{host}</span>
+    </a>
+  );
+}
+
+function QuizUrlEdit({ t, act }: { t: TopicSummary; act: (fn: () => Promise<unknown>) => void }) {
+  const [open, setOpen] = useState(false);
+  const [url, setUrl] = useState(t.quiz_url ?? '');
+  if (!open) {
+    return <button class="small" onClick={() => { setUrl(t.quiz_url ?? ''); setOpen(true); }}>{t.quiz_url ? 'Change quiz link' : '+ Quiz link'}</button>;
+  }
+  return (
+    <form class="inline-form" style={{ margin: 0 }} onSubmit={(e) => {
+      e.preventDefault();
+      act(async () => { await api.updateTopic(t.id, t.version, { quiz_url: url.trim() || null }); setOpen(false); });
+    }}>
+      <input type="url" placeholder="https://moodle…/mod/quiz/view.php?id=…" value={url} aria-label="Quiz link"
+        onInput={(e) => setUrl((e.target as HTMLInputElement).value)} />
+      <button type="submit" class="primary small">Save</button>
+      {t.quiz_url && <button type="button" class="small danger" onClick={() => act(async () => { await api.updateTopic(t.id, t.version, { quiz_url: null }); setOpen(false); })}>Remove</button>}
+      <button type="button" class="small" onClick={() => setOpen(false)}>Cancel</button>
+    </form>
   );
 }
 
@@ -178,7 +211,6 @@ export function TaskTopics({ ctx, task, reload }: { ctx: AppCtx; task: Task; rel
   const [linked, setLinked] = useState<Topic[]>([]);
   const [all, setAll] = useState<TopicSummary[]>([]);
   const [last, setLast] = useState<RateResult | null>(null);
-  const [quizzed, setQuizzed] = useState(false);
   const load = () => Promise.all([api.taskTopics(task.id), api.topics()]).then(([l, a]) => { setLinked(l); setAll(a); }).catch(ctx.reportError);
   useEffect(() => { load(); }, [task.id]);
 
@@ -196,12 +228,13 @@ export function TaskTopics({ ctx, task, reload }: { ctx: AppCtx; task: Task; rel
   return (
     <section class="sub">
       <h3>Topics</h3>
-      {reviewOf && (task.status !== 'done' || quizzed) && (
+      {reviewOf && task.status !== 'done' && (
         <div class="note">
-          Review of <strong>{reviewOf.name}</strong>. Take the quiz, or recall it without notes and rate how it went yourself.
-          Either one marks this review done and schedules the next one.
-          <ReviewQuiz ctx={ctx} topicId={reviewOf.id} taskId={task.id} onDone={() => { setQuizzed(true); load(); reload(); }} />
-          {!quizzed && <div><RateButtons onRate={(r) => rate(reviewOf.id, r)} /></div>}
+          Review of <strong dir="auto">{reviewOf.name}</strong>.{' '}
+          {reviewOf.quiz_url ? 'Take its quiz, then rate how it went.' : 'Try to recall it without notes, then rate how it went.'}{' '}
+          Rating marks this review done and schedules the next one.
+          {reviewOf.quiz_url && <QuizLink url={reviewOf.quiz_url} primary />}
+          <div><RateButtons onRate={(r) => rate(reviewOf.id, r)} /></div>
         </div>
       )}
       <PrereqHint result={last} />

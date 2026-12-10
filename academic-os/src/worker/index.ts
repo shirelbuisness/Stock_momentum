@@ -7,7 +7,6 @@ import { loadKeyRing, type KeyRing } from '../sync/secrets';
 import { syncDueIntegrations } from '../sync/integrations';
 import { parseAllowedHosts } from '../sync/url-policy';
 import { handleApi } from './api';
-import { claudeAi } from '../ai/service';
 import { sendDueReminders, type PushConfig } from '../repo/push';
 import { verifyAccessJwt } from './auth';
 
@@ -29,10 +28,6 @@ export interface Env {
   LEGACY_OWNER_EMAIL?: string;
   /** Comma-separated exact calendar host names users may connect. Unset = no feeds (fail closed). */
   ICAL_ALLOWED_HOSTS?: string;
-  /** Secret. Enables Claude: quizzes from notes and syllabus import. Unset = both off. */
-  ANTHROPIC_API_KEY?: string;
-  /** Optional gateway URL in front of the Anthropic API (e.g. Cloudflare AI Gateway). */
-  ANTHROPIC_BASE_URL?: string;
   /** Web Push (VAPID). Generate with `node scripts/vapid-keys.mjs`. All three set = reminders on. */
   VAPID_PUBLIC_KEY?: string;
   /** Secret. */
@@ -97,7 +92,6 @@ export default {
     return handleApi({
       db: env.DB, user, now, ring, legacyOwnerEmail: env.LEGACY_OWNER_EMAIL,
       icalAllowedHosts: parseAllowedHosts(env.ICAL_ALLOWED_HOSTS),
-      ai: env.ANTHROPIC_API_KEY ? claudeAi(env.ANTHROPIC_API_KEY, { baseURL: env.ANTHROPIC_BASE_URL }) : null,
       push: pushConfig(env),
     }, req);
   },

@@ -30,7 +30,6 @@
     //   wrangler secret put INTEGRATION_KEY     (base64 of 32 random bytes)
     //   LEGACY_OWNER_EMAIL: optional, the one identity that may claim pre-multi-user rows.
     //   ICAL_ALLOWED_HOSTS: exact calendar host names users may connect (e.g. "calendar.example.edu"). Unset = no feeds.
-    //   wrangler secret put ANTHROPIC_API_KEY   (quizzes from notes, syllabus import)
     //   VAPID_PUBLIC_KEY, VAPID_SUBJECT (vars) + wrangler secret put VAPID_PRIVATE_KEY   (phone reminders; node scripts/vapid-keys.mjs)
   }
 }

@@ -13,7 +13,7 @@ import { ConflictError, NotFoundError, updateWhere } from './util';
 // Topics are owned by user_id. Ratings, task links and prerequisites have no user_id:
 // they are owned through their topic, and every query below checks topics.user_id.
 
-const UPDATABLE = ['course_id', 'name', 'notes', 'active', 'updated_at', 'version'] as const;
+const UPDATABLE = ['course_id', 'name', 'notes', 'quiz_url', 'active', 'updated_at', 'version'] as const;
 /** Task types that count as an exam for review timing and weak-area ranking. */
 const EXAM_TYPES = `('quiz', 'exam_prep')`;
 /** Length of a generated review task. */
@@ -27,6 +27,7 @@ export function parseTopicInput(body: unknown, partial: boolean) {
     name,
     course_id: read.string(o, 'course_id', { max: 64 }),
     notes: read.string(o, 'notes', { max: 10_000 }),
+    quiz_url: read.url(o, 'quiz_url'),
     active: o.active === undefined ? undefined : o.active ? 1 : 0,
   });
 }
@@ -52,14 +53,14 @@ export async function getTopic(db: Db, userId: string, id: string): Promise<Topi
 export async function createTopic(db: Db, userId: string, input: TopicInput, now: string): Promise<Topic> {
   await assertOwnCourse(db, userId, input.course_id);
   const t: Topic = {
-    id: newId(), user_id: userId, course_id: input.course_id ?? null, name: input.name!, notes: input.notes ?? null,
+    id: newId(), user_id: userId, course_id: input.course_id ?? null, name: input.name!, notes: input.notes ?? null, quiz_url: input.quiz_url ?? null,
     active: (input.active ?? 1) as 0 | 1, review_interval_days: null, next_review_on: null, version: 1,
     created_at: now, updated_at: now,
   };
   await db.prepare(
-    `INSERT INTO topics (id, user_id, course_id, name, notes, active, review_interval_days, next_review_on, version, created_at, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)`,
-  ).bind(t.id, userId, t.course_id, t.name, t.notes, t.active, t.review_interval_days, t.next_review_on, now, now).run();
+    `INSERT INTO topics (id, user_id, course_id, name, notes, quiz_url, active, review_interval_days, next_review_on, version, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)`,
+  ).bind(t.id, userId, t.course_id, t.name, t.notes, t.quiz_url, t.active, t.review_interval_days, t.next_review_on, now, now).run();
   return t;
 }
 
@@ -245,7 +246,6 @@ export async function studyPlan(db: Db, userId: string, tz: string, now: string,
  */
 export async function rateTopic(
   db: Db, userId: string, id: string, input: ReturnType<typeof parseRatingInput>, tz: string, now: string,
-  source: TopicRating['source'] = 'self',
 ): Promise<{ topic: TopicSummary; rating: TopicRating; weak_prerequisites: ReturnType<typeof brief>[] }> {
   const topic = await getTopic(db, userId, id);
   const task = input.task_id ? await getTask(db, userId, input.task_id) : null;
@@ -261,12 +261,12 @@ export async function rateTopic(
   const interval = nextInterval(topic.review_interval_days, input.rating);
   const nextOn = nextReviewDate(today, interval, summary.exam_on);
   const rating: TopicRating = {
-    id: newId(), topic_id: id, rating: input.rating, rated_at: now, task_id: input.task_id, session_id: input.session_id, source,
+    id: newId(), topic_id: id, rating: input.rating, rated_at: now, task_id: input.task_id, session_id: input.session_id,
   };
   const ownReview = task && task.review_topic_id === id ? task : null;
   const stmts: DbStatement[] = [
-    db.prepare('INSERT INTO topic_ratings (id, topic_id, rating, rated_at, task_id, session_id, source) VALUES (?, ?, ?, ?, ?, ?, ?)')
-      .bind(rating.id, id, rating.rating, now, rating.task_id, rating.session_id, source),
+    db.prepare('INSERT INTO topic_ratings (id, topic_id, rating, rated_at, task_id, session_id) VALUES (?, ?, ?, ?, ?, ?)')
+      .bind(rating.id, id, rating.rating, now, rating.task_id, rating.session_id),
     // Review state is system-managed: it does not bump the topic's version, so a rating
     // never makes an open topic editor stale.
     db.prepare('UPDATE topics SET review_interval_days = ?, next_review_on = ?, updated_at = ? WHERE id = ? AND user_id = ?')

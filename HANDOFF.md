@@ -1,6 +1,6 @@
 # Academic OS Handoff — Next Session
 
-**Status:** Foundation + Core 3 (learning layer) + Core 4 (auto-planning) + Core 5.1 (quizzes from notes) + 5.2 (semester import) + 5.3 (phone reminders) built, with API-level tests for every Core 3–5 route. 173 tests passing.  
+**Status:** Foundation + Core 3 (learning layer) + Core 4 (auto-planning) + Core 5 (quiz links, phone reminders, API tests) built. 158 tests passing.  
 **Branch:** foundation on `claude/academic-os-foundation-c7qjvh`; Core 3 + 4 in PR #2 from `claude/project-thread-4me4ws`  
 **Date:** 2026-12-09  
 **Next:** Shilly tries it on one real course; then the Moodle probe on real TAU data (see section 6)
@@ -36,25 +36,9 @@ exams are ordinary `quiz`/`exam_prep` tasks instead of an `exam_schedule` table.
 
 Order agreed with Shilly: 1 quizzes from notes, 2 semester import, 3 phone reminders, 4 API tests for the new routes.
 
-**5.1 Quizzes from notes: done** (`migrations/0007_quizzes.sql`, `src/ai/quiz-writer.ts`, `src/repo/quizzes.ts`, `web/src/quizzes.tsx`, `test/core5-quizzes.test.ts`)
-- Topics tab → "Quiz me from my notes": paste notes or pick a PDF/.txt. Claude (`claude-opus-5-5`, adaptive thinking, JSON-schema output, Anthropic TS SDK) groups them into ≤ 8 topics (reusing existing topic names, case-insensitive) and writes multiple-choice questions. Notes are not stored; questions are.
-- Answering rates each covered topic (score → 1–5, 1–2 questions clamp to 2–4), stored as `topic_ratings.source = 'quiz'`, which drives mastery and the review ladder exactly like a self-rating.
-- A review task with earlier questions on its topic shows "Quiz me": the least recently answered questions (≤ 5); answering completes the review.
-- API: `GET/POST /api/quizzes`, `GET/DELETE /api/quizzes/:id`, `POST /api/quiz-answers` {answers, task_id?}, `GET /api/topics/:id/quiz`. `/api/me.quizzes_available`.
-- Config: secret `ANTHROPIC_API_KEY` (unset → 503 `ai_not_configured`, card explains), optional `ANTHROPIC_BASE_URL`. 20 quizzes/user/local day (429). Model failures → 422/503 with a readable message.
-- Also fixed: the JSON backup (`/api/export.json`) now includes topics, ratings, prerequisites, task links, study windows, quizzes and questions.
-- Verified: 9 new tests (fake writer; mocked HTTP for the real SDK client incl. refusal, truncation, bad PDF), full suite, typecheck, build, Worker dry-run (bundle 1.4 MB / 244 KB gzip, was 127 KB: the SDK), and a browser run in `wrangler dev` against a local mock of the Anthropic API (screenshots in project files `core5/`).
-- **Not verified:** a real call to the Claude API (no key in this environment), question quality on real lecture notes, real PDFs, Hebrew notes.
+**Changed 2026-12-10 (Shilly's decision): no Claude inside the app.** The in-app quizzes from notes and the syllabus import were built, then removed before merging: Shilly takes quizzes on Moodle and doesn't want them in the app. Instead each topic has `quiz_url` (migration 0007_quiz_links, http(s) only), shown as "Open quiz ↗" on the topic, on its review task and on the Today focus card; rating stays the manual 1–5. No Anthropic SDK, no API key. (The removed code is in the PR 2 history, commits 191c35c and 87cca59, if it is ever wanted again.)
 
-**5.2 Semester import: done** (`src/ai/syllabus-reader.ts`, `src/repo/semester-import.ts`, `web/src/import.tsx`, `test/core5-import.test.ts`)
-- Courses tab → "Import a semester": upload/paste a syllabus → Claude returns course, topics, graded items → editable preview (tick, title, date, time, prep hours) → Import. Nothing is saved before Import.
-- Dates are never invented: missing/unreadable dates show "no date"; past items and items already in the course are unticked. Apply re-validates and skips duplicates, so re-importing is safe.
-- Creates course (or matches existing by code, then name), topics, tasks with default prep estimates (so the planner can book them) and topic links; exams ≤ 14 days get first reviews at once.
-- Refactor: Claude code is now `src/ai/claude.ts` (shared call + errors), `src/ai/service.ts` (`AiService`, `claudeAi`), one file per task. `ApiContext.ai`, `/api/me.ai_available`. Daily cap moved to `ai_calls` (migration 0008, `src/repo/ai-usage.ts`): 20 Claude requests/user/local day, quizzes + imports, attempts count.
-- Verified: 6 tests; browser run desktop and 390 px phone (found and fixed: phone layout overflow, re-import of an undated item not detected, unticked topics still created through an item's links).
-- **Not verified:** a real syllabus through the real Claude API (dates in Hebrew syllabi, week-number schedules).
-
-**5.3 Phone reminders: done** (`migrations/0009_push.sql`, `src/push/webpush.ts`, `src/repo/push.ts`, `web/src/reminders.tsx`, `web/public/sw.js` + manifest + icons, `scripts/vapid-keys.mjs`, `test/core5-push.test.ts`)
+**5.3 Phone reminders: done** (`migrations/0008_push.sql`, `src/push/webpush.ts`, `src/repo/push.ts`, `web/src/reminders.tsx`, `web/public/sw.js` + manifest + icons, `scripts/vapid-keys.mjs`, `test/core5-push.test.ts`)
 - Settings → Phone reminders: turn on per device, pick the hour (default 08:00), send a test. One message a day: today's sessions (first one's time), due reviews, next exam ≤ 14 days, overdue count; none on an empty day.
 - Web Push implemented with WebCrypto (no npm dependency): RFC 8291 encryption (matches the RFC's Appendix A vector byte for byte), VAPID ES256 JWT (signature verified in tests). Push-service allowlist, device cap 10, dead devices removed.
 - Cron changed to hourly (`17 * * * *`); reminders every hour, the old jobs only at UTC hours 0/6/12/18.
@@ -62,11 +46,11 @@ Order agreed with Shilly: 1 quizzes from notes, 2 semester import, 3 phone remin
 - Verified: 8 tests; browser: card, permission, service worker registered, a push delivered through Chrome DevTools shows the right notification; workerd: `__scheduled` run claimed the day, built the reminder, sent it, FCM answered 410 for the fake token (so it accepted our VAPID + encryption) and the device was removed.
 - **Not verified:** a real phone (Android Chrome, iPhone home-screen app), tapping the notification, Firefox/Safari push services.
 
-**5.4 API tests: done** (`test/core34-api.test.ts`; Core 5 routes are covered in their own files)
+**5.4 API tests: done** (`test/core34-api.test.ts`; push routes in `test/core5-push.test.ts`)
 - Every Core 3/4 route through `handleApi`: status codes (201/200/400/404/405/409/428), every topic route refuses another user's topic (404), lists never leak, rating validation, review completion, prerequisite loops/self-links, task-topic linking, study-window validation, auto-plan (no overlaps even with overlapping windows, inside study hours, ≤ daily budget, re-plan replaces instead of adding), `auto_plan` type check.
 - Mutation-checked: weakening two assertions made the tests fail, so they test what they claim.
 
-**Before deploying Core 5:** run `npm run db:migrate:remote` (0007–0009), set `ANTHROPIC_API_KEY`, the three `VAPID_*` values, and note the cron is now hourly.
+**Before deploying Core 5:** run `npm run db:migrate:remote` (0007–0008), set the three `VAPID_*` values, and note the cron is now hourly.
 
 ## 1. What We're Building
 

@@ -5,7 +5,7 @@ import { api, type AgendaSession, type Overview, type Suggestion, type TaskRow }
 import { fmtDate, fmtDateTime, fmtTime, minutes, PRIORITY_LABEL, todayLocalDate, TYPE_LABEL } from './format';
 import type { AppCtx } from './main';
 import { PlanButton } from './planner';
-import { RateButtons, WeakList } from './topics';
+import { QuizLink, RateButtons, WeakList } from './topics';
 
 export function CourseDot({ color, name }: { color?: string | null; name?: string | null }) {
   if (!name) return null;
@@ -108,7 +108,8 @@ function FocusCard({ focus, ctx }: { focus: NonNullable<Overview['focus']>; ctx:
         <strong dir="auto">{t.name}</strong>
         <span class="muted small"> · mastery {t.mastery === null ? 'not rated' : t.mastery.toFixed(1)} · {t.exam_title ?? 'exam'} in {focus.exam_in_days} day{focus.exam_in_days === 1 ? '' : 's'}</span>
       </p>
-      <p class="muted small">Study it for about 25 minutes, then rate how well you can recall it:</p>
+      <p class="muted small">Study it for about 25 minutes{t.quiz_url ? ', take its quiz,' : ''} then rate how well you can recall it:</p>
+      {t.quiz_url && <QuizLink url={t.quiz_url} />}
       <RateButtons onRate={rate} />
     </section>
   );

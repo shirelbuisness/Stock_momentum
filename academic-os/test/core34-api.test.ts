@@ -54,6 +54,16 @@ describe('topics API', () => {
     expect(stale.status).toBe(409);
     expect(stale.body.current).toMatchObject({ name: 'TCA cycle', version: 2 });
 
+    // A link to where the topic's quiz lives (e.g. Moodle); only http(s).
+    const linked = await a('PATCH', `/api/topics/${t.body.id}`, { quiz_url: 'https://moodle.tau.ac.il/mod/quiz/view.php?id=42', version: 2 });
+    expect(linked.body).toMatchObject({ quiz_url: 'https://moodle.tau.ac.il/mod/quiz/view.php?id=42', version: 3 });
+    expect((await a('GET', `/api/topics/${t.body.id}`)).body.quiz_url).toBe('https://moodle.tau.ac.il/mod/quiz/view.php?id=42');
+    for (const bad of ['javascript:alert(1)', 'not a url', 'ftp://x.example/q']) {
+      expect((await a('PATCH', `/api/topics/${t.body.id}`, { quiz_url: bad, version: 3 })).status).toBe(400);
+    }
+    expect((await a('PATCH', `/api/topics/${t.body.id}`, { quiz_url: null, version: 3 })).body.quiz_url).toBeNull();
+    expect((await a('POST', '/api/topics', { name: 'With link', quiz_url: 'https://moodle.example.edu/q' })).body.quiz_url).toBe('https://moodle.example.edu/q');
+
     expect((await a('PUT', `/api/topics/${t.body.id}`, {})).status).toBe(405);
     expect((await a('DELETE', `/api/topics/${t.body.id}`)).body).toEqual({ ok: true });
     expect((await a('GET', `/api/topics/${t.body.id}`)).status).toBe(404);
@@ -67,7 +77,7 @@ describe('topics API', () => {
       ['GET', `/api/topics/${t.id}`], ['PATCH', `/api/topics/${t.id}`, { name: 'x', version: 1 }],
       ['DELETE', `/api/topics/${t.id}`], ['GET', `/api/topics/${t.id}/ratings`],
       ['POST', `/api/topics/${t.id}/ratings`, { rating: 1 }], ['POST', `/api/topics/${t.id}/prerequisites`, { requires_id: other.id }],
-      ['DELETE', `/api/topics/${t.id}/prerequisites/${other.id}`], ['GET', `/api/topics/${t.id}/quiz`],
+      ['DELETE', `/api/topics/${t.id}/prerequisites/${other.id}`],
       ['GET', `/api/tasks/${task.id}/topics`], ['PUT', `/api/tasks/${task.id}/topics`, { topic_ids: [other.id] }],
     ];
     for (const [m, p, body] of tries) expect([m, p, (await b(m, p, body)).status]).toEqual([m, p, 404]);
@@ -91,7 +101,7 @@ describe('topics API', () => {
     const r = await a('POST', `/api/topics/${t.id}/ratings`, { rating: 2 });
     expect(r.status).toBe(201);
     expect(r.body.topic).toMatchObject({ mastery: 2, review_interval_days: 1, next_review_on: '2026-12-01' });
-    expect((await a('GET', `/api/topics/${t.id}/ratings`)).body).toMatchObject([{ rating: 2, source: 'self' }]);
+    expect((await a('GET', `/api/topics/${t.id}/ratings`)).body).toMatchObject([{ rating: 2 }]);
     expect((await a('GET', '/api/topics/weak')).body[0]).toMatchObject({ topic: { id: t.id }, reasons: ['low_mastery'] });
     // A review task for tomorrow exists now, and rating from it completes it.
     const review = (await a('GET', '/api/tasks?status=all')).body.find((x: any) => x.review_topic_id === t.id);

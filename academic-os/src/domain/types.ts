@@ -115,6 +115,8 @@ export interface Topic {
   course_id: string | null;
   name: string;
   notes: string | null;
+  /** Where this topic's quiz lives (e.g. the Moodle quiz). The app links to it; it does not run quizzes. */
+  quiz_url: string | null;
   active: 0 | 1;
   review_interval_days: number | null;
   next_review_on: string | null;
@@ -130,8 +132,6 @@ export interface TopicRating {
   rated_at: string;
   task_id: string | null;
   session_id: string | null;
-  /** 'self' = the user's own rating; 'quiz' = computed from a graded quiz. */
-  source: 'self' | 'quiz';
 }
 
 export interface StudyWindow {
