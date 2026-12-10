@@ -62,9 +62,13 @@ def deflated_sharpe(daily_returns, n_trials: int, var_sr_trials: float) -> dict:
                 n_trials=int(n_trials), T=T, skew=skew, kurt=kurt)
 
 
-def trial_sharpe_stats(annual_sharpes, extra=()) -> tuple[int, float]:
+def trial_sharpe_stats(annual_sharpes, extra=(), variance_skip=None) -> tuple[int, float]:
     """N and the cross-trial variance of the PER-DAY Sharpe from the trial log's annualised sharpe_1x column
-    (+ `extra` = this run's rows not yet written). N counts every row, even ones without a finite Sharpe."""
+    (+ `extra` = this run's rows not yet written). N counts every row, even ones without a finite Sharpe.
+
+    variance_skip: optional booleans parallel to list(annual_sharpes) + list(extra). A True row still counts in N
+    (every backtest run is a trial) but its Sharpe is left out of the variance (e.g. the commission-only
+    B0-replication run, whose Sharpe is high for a reason unrelated to selection). Default None = no row skipped."""
     def num(v):
         try:
             return float(v)
@@ -72,7 +76,10 @@ def trial_sharpe_stats(annual_sharpes, extra=()) -> tuple[int, float]:
             return float("nan")
     allv = [num(v) for v in list(annual_sharpes) + list(extra)]
     n = len(allv)
-    s = np.array([v for v in allv if np.isfinite(v)]) / math.sqrt(252)
+    skip = list(variance_skip) if variance_skip is not None else [False] * n
+    if len(skip) != n:
+        raise ValueError("variance_skip must have one flag per trial row")
+    s = np.array([v for v, sk in zip(allv, skip) if np.isfinite(v) and not sk]) / math.sqrt(252)
     var = float(s.var(ddof=1)) if len(s) >= 2 else float("nan")
     return n, var
 

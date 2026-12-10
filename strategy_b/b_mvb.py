@@ -81,6 +81,9 @@ class Knobs:
     half_spread_bp: float = 3.0     # ASSUMPTION until calibrated with real SIP quotes
     slip_ticks: float = 1.0         # k = max(slip_ticks * tick, slip_bp)
     slip_bp: float = 2.0
+    exit_cost_at_exit_px: bool = False  # False (locked default): half spread + k on the EXIT leg are computed at the
+                                        # trigger price (as on the entry leg). True: at the exit's own raw price
+                                        # (strict "bp per side"). Prereg decision #14; off until signed.
 
 
 @dataclass
@@ -345,9 +348,18 @@ def simulate_trade(bars, side: int, trigger: float, atr: float, k: Knobs,
 
     sb_source = ""
 
-    def finish(exit_px_long_space, exit_i, reason, same_bar=False, partial=None):
-        # partial = (fraction, exit price long-space) taken earlier
-        gross_exit = exit_px_long_space
+    def exit_cost(raw_px_long_space):
+        """(half spread, slippage) of the exit leg. Default: the trigger-price values (hs, kk)."""
+        if not k.exit_cost_at_exit_px:
+            return hs, kk
+        r_ = abs(raw_px_long_space)
+        return (max(0.5 * TICK, r_ * k.half_spread_bp / 1e4) if k.half_spread_bp > 0 else 0.0,
+                max(k.slip_ticks * TICK, r_ * k.slip_bp / 1e4))
+
+    def finish(raw_exit_long_space, exit_i, reason, same_bar=False, partial=None):
+        # raw_exit_long_space = the exit price BEFORE spread/slippage; partial = (fraction, price) taken earlier
+        hsx, kkx = exit_cost(raw_exit_long_space)
+        gross_exit = raw_exit_long_space - hsx - kkx
         if partial:
             f, ppx = partial
             pnl = f * (ppx - entry) + (1 - f) * (gross_exit - entry)
@@ -355,7 +367,7 @@ def simulate_trade(bars, side: int, trigger: float, atr: float, k: Knobs,
             pnl = gross_exit - entry
         pnl_net = pnl - 2 * comm
         # gross: undo spread/slippage on both sides (approximate on the same path)
-        gross_pnl = pnl + 2 * (hs + kk)
+        gross_pnl = pnl + (hs + kk) + (hsx + kkx)
         r_net = pnl_net / r_ps
         res = TradeResult(True, int(t[j]), int(t[exit_i]), side * entry if side > 0 else -entry,
                           side * gross_exit if side > 0 else -gross_exit, r_ps, r_net,
@@ -377,7 +389,7 @@ def simulate_trade(bars, side: int, trigger: float, atr: float, k: Knobs,
             if decided is not None:
                 hit_same, sb_source = decided, "ticks"
     if hit_same:
-        return finish(stop0 - hs - kk, j, "stop_same_bar", True)
+        return finish(stop0, j, "stop_same_bar", True)
 
     partial = None
     ts = hm(k.time_stop) if k.time_stop else None
@@ -387,15 +399,15 @@ def simulate_trade(bars, side: int, trigger: float, atr: float, k: Knobs,
         st = stop_arr[i]
         # time stop: decided at the START of bar i from the CLOSE of the ts bar (bar i-1)
         if ts is not None and t[i - 1] == ts and c[i - 1] < entry + k.time_stop_r * r_ps:
-            return finish(o[i] - hs - kk, i, "time_stop", partial=partial)
+            return finish(o[i], i, "time_stop", partial=partial)
         if o[i] <= st:
-            return finish(o[i] - hs - kk, i, "stop_gap", partial=partial)
+            return finish(o[i], i, "stop_gap", partial=partial)
         if l[i] <= st:
             reason = "stop" if st <= stop0 + 1e-12 else ("breakeven" if k.breakeven_r and st < entry + r_ps else "trail")
-            return finish(st - hs - kk, i, reason, partial=partial)
+            return finish(st, i, reason, partial=partial)
         if k.partial_r > 0 and partial is None and h[i] >= entry + k.partial_r * r_ps + TICK:
             partial = (k.partial_frac, entry + k.partial_r * r_ps - hs)  # limit fill, pays half spread
-    return finish(c[n - 1] - hs - kk, n - 1, "close", partial=partial)
+    return finish(c[n - 1], n - 1, "close", partial=partial)
 
 
 # ----------------------------------------------------------------------------- one day
@@ -837,15 +849,21 @@ def short_shadow_summary(tr: pd.DataFrame, all_days: list[str], top_n: int, a) -
 
 # ----------------------------------------------------------------------------- gate statistics
 def gate_statistics(variants: list[Variant], results: list[pd.DataFrame], idx: dict, rows: list[dict],
-                    all_days: list[str], a, extra_trials=()) -> dict:
+                    all_days: list[str], a, extra_trials=(), extra_skip=()) -> dict:
     """DSR (per version, N from the trial log + this run), random-skip null (filters), Hansen SPA (best vs base),
     PBO via CSCV (all versions). Writes dsr / rs_* into `rows` (the summary) and returns the run-level numbers."""
     import gate_stats as G
-    prev = []
+    prev, prev_ids = [], []
     if os.path.exists(a.trial_log):
         log = pd.read_csv(a.trial_log, dtype=str)
         prev = log["sharpe_1x"].tolist() if "sharpe_1x" in log else [""] * len(log)
-    n_trials, var_sr = G.trial_sharpe_stats(prev, [s.get("sharpe_1x", "") for s in rows] + list(extra_trials))
+        prev_ids = log["variant_id"].tolist() if "variant_id" in log else [""] * len(log)
+    cur = [s.get("sharpe_1x", "") for s in rows] + list(extra_trials)
+    skip = None
+    if getattr(a, "dsr_var_exclude_replication", False):
+        # the replication run still counts in N; only its (commission-only, high) Sharpe leaves the variance
+        skip = [str(i).endswith("__replication") for i in prev_ids] + [False] * len(rows) + list(extra_skip)
+    n_trials, var_sr = G.trial_sharpe_stats(prev, cur, variance_skip=skip)
     sr0 = G.expected_max_sharpe(n_trials, var_sr)
     base_tr = results[idx[("var", variants[0].id)]]
     bf = base_tr[base_tr["filled"]] if not base_tr.empty else base_tr
@@ -927,6 +945,12 @@ def _main(argv=None):
                     help="also run B0-replication (base rules, long + short, commission only) for the prereg sanity "
                          "gate: gross Sharpe >= 2.0 over DEV, else suspect data or code. A code check, never a verdict")
     ap.add_argument("--borrow-bp-yr", type=float, default=30.0, help="borrow stress for the short shadow, bp/year")
+    ap.add_argument("--exit-cost-at-exit-px", action="store_true",
+                    help="charge half spread + slippage on the EXIT leg at the exit's own price instead of the "
+                         "trigger price (prereg decision #14; default off = the locked behaviour)")
+    ap.add_argument("--dsr-var-exclude-replication", action="store_true",
+                    help="DSR: the B0-replication run counts in N but its Sharpe is left out of the cross-trial "
+                         "variance (prereg choice; default = included, the conservative reading)")
     ap.add_argument("--scratch-r", type=float, default=SCRATCH_R, help="|net R| <= this counts as a scratch")
     ap.add_argument("--gate-reps", type=int, default=1000, help="bootstrap / random-skip repetitions (DSR/SPA/PBO)")
     ap.add_argument("--spa-block", type=float, default=10.0, help="mean block length (days) of the SPA bootstrap")
@@ -950,6 +974,8 @@ def _main(argv=None):
         sys.exit(f"HOLDOUT GUARD: --end {a.end} reaches the holdout (>= {HOLDOUT_START}). "
                  f"Use --end 2023-12-31, or --open-holdout for the ONE pre-registered run.")
     variants = load_variants(a.variants)
+    if a.exit_cost_at_exit_px:                      # prereg decision #14 (global switch; the frozen file is untouched)
+        variants = [replace(v, knobs=replace(v.knobs, exit_cost_at_exit_px=True)) for v in variants]
     if a.open_holdout:
         if os.path.exists(a.trial_log):
             log = pd.read_csv(a.trial_log, dtype=str)
@@ -1082,7 +1108,8 @@ def _main(argv=None):
         repl["pass"] = bool(np.isfinite(repl.get("sharpe_1x", np.nan)) and repl["sharpe_1x"] >= REPLICATION_SHARPE_MIN)
         all_tr.append(rp_tr.assign(variant=repl_id))
     extra = ([shadow.get("sharpe_1x", "")] if shadow else []) + ([repl.get("sharpe_1x", "")] if repl else [])
-    gate = gate_statistics(variants, results, idx, rows, all_days, a, extra_trials=extra)
+    extra_skip = ([False] if shadow else []) + ([True] if repl else [])      # order of `extra` above
+    gate = gate_statistics(variants, results, idx, rows, all_days, a, extra_trials=extra, extra_skip=extra_skip)
     gate["replication"] = repl
 
     null_rows = []

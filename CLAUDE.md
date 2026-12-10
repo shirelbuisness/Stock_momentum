@@ -5,13 +5,13 @@ Goal: a machine that, after ALL costs, makes more money than it loses. Fail fast
 
 ## Where things stand (27.11.2026)
 - **Strategy B (ORB on Stocks in Play) is the current focus.** It has the strongest published evidence (Zarattini, Barbon & Aziz 2024).
-- Code: `strategy_b/` (standalone; not yet on the shared engine). **165 tests pass** (the Parquet one needs pyarrow, the two external-calendar ones need exchange_calendars / pandas_market_calendars; CI runs them all on every push: `.github/workflows/tests.yml`).
+- Code: `strategy_b/` (standalone; not yet on the shared engine). **170 tests pass** (the Parquet one needs pyarrow, the two external-calendar ones need exchange_calendars / pandas_market_calendars; CI runs them all on every push: `.github/workflows/tests.yml`).
 - **NOTHING has run on real market data yet.** Every result so far is synthetic. The next step is the real Alpaca probe.
 - Strategy A (6 red candles → reversal) and C (SPY momentum) exist in the claude.ai Project "Stock Momentum's", not here.
   Another cloud session built `scripts/run_all.py` + `src/` for A in a repo that is NOT on GitHub. If it is needed, ask Shirel.
 
 ## Next step (do this first)
-1. `pip install -r requirements.txt && cd strategy_b && python -m pytest -q` → expect `165 passed` (~10 min; skips without the optional test libraries).
+1. `pip install -r requirements.txt && cd strategy_b && python -m pytest -q` → expect `170 passed` (~10 min; skips without the optional test libraries).
 2. Shirel sets `APCA_API_KEY_ID` / `APCA_API_SECRET_KEY` (free Alpaca account) in her shell or a gitignored `.env`.
 3. Download + `validate` only (`fetch_b_data.py probe`, then the runbook stages), then **sign the prereg before the first DEV run** (its own rule; the decision list is `docs/roadmap-B.md` M2).
 4. `python run_dev_a.py` (one command: probe → download → validate → DEV-A → ticks → rerun → shortlist → draft `docs/results-DEV-A.md`; stops at NO-GO). Step by step instead: `docs/strategy-B-data-runbook.md`.
@@ -39,6 +39,7 @@ Goal: a machine that, after ALL costs, makes more money than it loses. Fail fast
 | `strategy_b/spread_b.py` | Half-spread calibration from SIP quotes (`fetch_b_data.py quotes`), diagnostic only |
 | `strategy_b/to_parquet.py` | Optional Parquet copy of the data (identical results) |
 | `strategy_b/reference/b_mvb_ref.py` | Frozen pre-speed-work engine; never edit (equivalence test) |
+| `docs/signing-sheet-B.md` | One page for the prereg meeting: every open choice, options, the code switch for each (blank "chosen" column) |
 | `docs/roadmap-B.md` | Milestones M0–M8 with gates, kill points, checklists and the decision list |
 | `docs/strategy-B-final-plan-v3.md` | Authoritative plan: versions, testing protocol, regime/portfolio |
 | `docs/preregistration-B-draft.md` | Locked rules + pass gate (NOT signed yet; open choices marked [ ]) |

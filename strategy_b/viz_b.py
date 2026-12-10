@@ -52,7 +52,8 @@ def half_days(path: str = HALF_DAYS_CSV) -> set[str]:
 
 
 def independent_trade(bars: pd.DataFrame, atr: float, stop_atr=0.10, hs_bp=3.0, slip_ticks=1.0, slip_bp=2.0,
-                      comm=0.0035, time_stop=None, time_stop_r=0.5, ohlc_path=False, last_bar="15:58"):
+                      comm=0.0035, time_stop=None, time_stop_r=0.5, ohlc_path=False, last_bar="15:58",
+                      exit_cost_at_exit_px=False):
     """Long-only base rules written from the plan text, NOT from simulate_trade:
     OR = 09:30-09:34. Green OR bar -> buy stop at OR high. From 09:35, first 1-min bar whose high is at
     least 1 tick above the trigger fills at max(trigger, open) + half spread + slippage. Stop = fill - stop_atr*ATR.
@@ -65,6 +66,12 @@ def independent_trade(bars: pd.DataFrame, atr: float, stop_atr=0.10, hs_bp=3.0, 
     trig = orb.h.max()
     hs = max(0.005, trig * hs_bp / 1e4)
     k = max(slip_ticks * TICK, trig * slip_bp / 1e4)
+
+    def leg(px):
+        """Exit-leg (half spread + slippage): at the trigger (default) or at the exit's own raw price."""
+        if not exit_cost_at_exit_px:
+            return hs + k
+        return max(0.005, px * hs_bp / 1e4) + max(slip_ticks * TICK, px * slip_bp / 1e4)
     day_bars = bars[(bars.t >= tmin("09:35")) & (bars.t <= tmin(last_bar))].reset_index(drop=True)
     entry = None
     for i, b in day_bars.iterrows():
@@ -75,27 +82,27 @@ def independent_trade(bars: pd.DataFrame, atr: float, stop_atr=0.10, hs_bp=3.0, 
                 ei = i
                 worst_after_entry = b.c if (ohlc_path and b.c >= b.o) else b.l
                 if worst_after_entry <= stop:
-                    return dict(entry_t=int(b.t), entry_px=entry, exit_t=int(b.t), exit_px=stop - hs - k,
-                                reason="stop_same_bar", r=(stop - hs - k - entry - 2 * comm) / (stop_atr * atr))
+                    return dict(entry_t=int(b.t), entry_px=entry, exit_t=int(b.t), exit_px=stop - leg(stop),
+                                reason="stop_same_bar", r=(stop - leg(stop) - entry - 2 * comm) / (stop_atr * atr))
             continue
         prev = day_bars.iloc[i - 1]
         if time_stop is not None and day_bars.iloc[ei].t < tmin(time_stop) and prev.t == tmin(time_stop) \
                 and prev.c < entry + time_stop_r * stop_atr * atr:
-            x = b.o - hs - k
+            x = b.o - leg(b.o)
             return dict(entry_t=int(day_bars.iloc[ei].t), entry_px=entry, exit_t=int(b.t), exit_px=x,
                         reason="time_stop", r=(x - entry - 2 * comm) / (stop_atr * atr))
         if b.o <= stop:
-            x = b.o - hs - k
+            x = b.o - leg(b.o)
             return dict(entry_t=int(day_bars.iloc[ei].t), entry_px=entry, exit_t=int(b.t), exit_px=x,
                         reason="stop_gap", r=(x - entry - 2 * comm) / (stop_atr * atr))
         if b.l <= stop:
-            x = stop - hs - k
+            x = stop - leg(stop)
             return dict(entry_t=int(day_bars.iloc[ei].t), entry_px=entry, exit_t=int(b.t), exit_px=x,
                         reason="stop", r=(x - entry - 2 * comm) / (stop_atr * atr))
     if entry is None:
         return dict(reason="no_trigger")
     last = day_bars.iloc[-1]
-    x = last.c - hs - k
+    x = last.c - leg(last.c)
     return dict(entry_t=int(day_bars.iloc[ei].t), entry_px=entry, exit_t=int(last.t), exit_px=x,
                 reason="close", r=(x - entry - 2 * comm) / (stop_atr * atr))
 

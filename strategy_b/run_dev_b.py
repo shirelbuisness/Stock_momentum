@@ -132,6 +132,8 @@ def main(argv=None, client=None):
     ap.add_argument("--start", default="2021-01-01", help="DEV-B start")
     ap.add_argument("--end", default="2023-12-31", help="DEV-B end")
     ap.add_argument("--all-versions", action="store_true", help="run all 15 frozen versions (PBO on DEV-B)")
+    ap.add_argument("--exit-cost-at-exit-px", action="store_true", help="prereg #14, passed to b_mvb.py")
+    ap.add_argument("--dsr-var-exclude-replication", action="store_true", help="prereg #3/#8, passed to b_mvb.py")
     ap.add_argument("--nulls", type=int, default=20)
     ap.add_argument("--gate-reps", type=int, default=1000)
     ap.add_argument("--results", default=os.path.join(HERE, "..", "docs", "results-DEV-B.md"))
@@ -168,6 +170,8 @@ def main(argv=None, client=None):
     bt = ["--daily", os.path.join(a.data, "daily.csv"), "--minutes", os.path.join(a.data, "minutes"),
           "--variants", vpath, "--start", a.start, "--end", a.end, "--nulls", str(a.nulls), "--stress",
           "--replication", "--gate-reps", str(a.gate_reps), "--out", a.runs, "--trial-log", a.trial_log]
+    bt += (["--exit-cost-at-exit-px"] if a.exit_cost_at_exit_px else []) + \
+          (["--dsr-var-exclude-replication"] if a.dsr_var_exclude_replication else [])
     sec = os.path.join(a.data, "securities.csv")
     if os.path.exists(sec):
         bt += ["--securities", sec]

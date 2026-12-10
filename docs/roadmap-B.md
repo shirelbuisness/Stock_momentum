@@ -41,6 +41,8 @@ Where: 💻 = Shirel's own machine (the cloud environment blocks Alpaca and lose
 - **Do not run DEV-A yet.** The prereg says it must be signed before the first real DEV run (M2).
 
 ## M2: sign the prereg (S + T, ~1 meeting)
+**Use `docs/signing-sheet-B.md`**: one page with every choice, options, a blank "chosen" column and the code switch for each (`--exit-cost-at-exit-px`, `--dsr-var-exclude-replication`; both default off = today's behaviour, tested).
+
 Everything that changes a number or a gate must be written in **before** DEV-A is read. Recommended defaults are from `followup-2026-11-28.md` and the night log; they are proposals, not decisions.
 
 **Must decide before DEV-A**
@@ -107,7 +109,7 @@ Everything that changes a number or a gate must be written in **before** DEV-A i
 
 ## In parallel, any time (C ☁️, no market data needed)
 - [ ] Merge PR #1 into `main` after S reviews it (and the follow-up branch into it).
-- [ ] If the team picks it: the DSR variance change (replication Sharpe excluded) and/or per-leg exit costs (queue aj), with tests, **before M3**.
+- [x] The DSR-variance and exit-cost choices are now switches (default off), tested; the team only has to pick (signing sheet #5, #6).
 - [ ] Keep `CLAUDE.md`, the runbook and the night/follow-up logs current; CI green on every push.
 - [ ] Strategy A and C live in the claude.ai Project, not here. Portfolio work (plan v3 §5: B + C + A allocation) waits until B passes M5.
 

@@ -401,3 +401,78 @@ def test_short_shadow_run_is_separate_flagged_and_logged(tmp_path):
     assert "Short shadow (backtest only" in rep and "easy-to-borrow only" in rep
     out2 = B.main(args[:-4] + ["--no-short-shadow", "--out", str(tmp_path / "r2"), "--trial-log", str(tmp_path / "t2.csv")])
     assert "Short shadow" not in open(os.path.join(out2, "report.md")).read()
+
+
+# ------------------------------------------------------------------ prereg decision #14: exit-leg cost price
+def test_exit_cost_at_exit_px_known_answer_and_default_unchanged():
+    # trigger 10.00, ATR 2 -> r_ps 0.20. Costs: hs 3 bp (floor half a tick), k = max(1 tick, 2 bp).
+    # at the trigger ($10):  hs = max(0.005, 0.003) = 0.005, k = max(0.01, 0.002) = 0.01  -> 0.015 per side
+    # at the exit ($100):    hs = max(0.005, 0.030) = 0.030, k = max(0.01, 0.020) = 0.02  -> 0.050
+    k0 = B.replace(B.Knobs(), commission_ps=0.0)
+    b = bars([("09:35", 9.95, 10.02, 9.94, 10.01), ("15:58", 100.0, 100.0, 100.0, 100.0)])
+    d = B.simulate_trade(b, 1, 10.00, 2.0, k0, B.hm("09:35"), B.hm("15:58"), 9.80)
+    s = B.simulate_trade(b, 1, 10.00, 2.0, B.replace(k0, exit_cost_at_exit_px=True), B.hm("09:35"), B.hm("15:58"), 9.80)
+    assert d.entry_px == s.entry_px == pytest.approx(10.015)
+    assert d.exit_px == pytest.approx(99.985) and s.exit_px == pytest.approx(99.95)
+    assert d.r_net == pytest.approx((99.985 - 10.015) / 0.2) and s.r_net == pytest.approx((99.95 - 10.015) / 0.2)
+    assert d.r_gross == pytest.approx(450.0) and s.r_gross == pytest.approx(450.0)    # gross = (100 - 10) / 0.2 on both
+    assert B.Knobs().exit_cost_at_exit_px is False                                    # locked default
+
+
+def test_exit_cost_option_short_mirror_uses_absolute_price():
+    k0 = B.replace(B.Knobs(), commission_ps=0.0, exit_cost_at_exit_px=True)
+    b = bars([("09:35", 10.05, 10.06, 9.98, 9.99), ("15:58", 5.0, 5.0, 5.0, 5.0)])
+    r = B.simulate_trade(b, -1, 10.00, 2.0, k0, B.hm("09:35"), B.hm("15:58"), 10.20)
+    # short entry 10.00 - 0.015; cover at 5.00 + (hs 0.005 + k 0.01 at $5 -> floors) = 5.015
+    assert r.entry_px == pytest.approx(9.985) and r.exit_px == pytest.approx(5.015)
+    assert r.r_net == pytest.approx((9.985 - 5.015) / 0.2)
+
+
+def test_verifier_agrees_with_exit_cost_option_and_catches_a_mismatch(tmp_path):
+    import json
+    import viz_b as V
+    make_market(str(tmp_path), n_tickers=40, n_days=40, seed=82, momentum=0.1)
+    vp = tmp_path / "v.json"
+    vp.write_text(json.dumps([{"id": "base", "knobs": {"min_avg_vol": 0}}]))
+    common = ["--daily", str(tmp_path / "daily.csv"), "--minutes", str(tmp_path / "minutes"), "--start", "2019-01-23",
+              "--end", "2019-12-31", "--nulls", "0", "--gate-reps", "20", "--variants", str(vp),
+              "--no-short-shadow"]
+    on = B.main(common + ["--exit-cost-at-exit-px", "--out", str(tmp_path / "on"), "--trial-log", str(tmp_path / "t1.csv")])
+    off = B.main(common + ["--out", str(tmp_path / "off"), "--trial-log", str(tmp_path / "t2.csv")])
+    t_on, t_off = pd.read_csv(f"{on}/trades.csv"), pd.read_csv(f"{off}/trades.csv")
+    r = V.verify_all(t_on, str(tmp_path / "minutes"), "base", exit_cost_at_exit_px=True)
+    assert r["checked"] > 100 and r["mismatch"] == 0, r["examples"]
+    assert V.verify_all(t_off, str(tmp_path / "minutes"), "base")["mismatch"] == 0           # default path still matches
+    assert V.verify_all(t_on, str(tmp_path / "minutes"), "base")["mismatch"] > 0             # wrong rule is caught
+    f_on, f_off = t_on[t_on["filled"]], t_off[t_off["filled"]]
+    assert len(f_on) == len(f_off) and (f_on["entry_px"].to_numpy() == f_off["entry_px"].to_numpy()).all()
+    assert f_on["r_gross"].to_numpy() == pytest.approx(f_off["r_gross"].to_numpy(), abs=1e-9)  # gross is cost-free
+    assert not (f_on["r_net"].to_numpy() == f_off["r_net"].to_numpy()).all()                   # net differs
+
+
+# ------------------------------------------------------------------ prereg decision #3/#8: DSR variance and the replication run
+def test_trial_sharpe_stats_variance_skip_counts_in_n_but_not_in_variance():
+    import gate_stats as G
+    n, v = G.trial_sharpe_stats(["1.0", "2.0", "30.0"], [], variance_skip=[False, False, True])
+    assert n == 3
+    assert v == pytest.approx(np.var(np.array([1.0, 2.0]) / np.sqrt(252), ddof=1))
+    assert G.trial_sharpe_stats(["1.0", "2.0", "30.0"])[1] > v                         # default keeps it (conservative)
+    with pytest.raises(ValueError):
+        G.trial_sharpe_stats(["1.0"], [], variance_skip=[True, False])
+
+
+def test_dsr_flag_excludes_replication_sharpe_from_variance_only(tmp_path):
+    import json
+    make_market(str(tmp_path), n_tickers=30, n_days=45, seed=83, momentum=0.1)
+    vp = tmp_path / "v.json"
+    vp.write_text(json.dumps([{"id": "b", "knobs": {"min_avg_vol": 0}}, {"id": "f3", "knobs": {"min_avg_vol": 0, "top_n": 5}}]))
+    args = ["--daily", str(tmp_path / "daily.csv"), "--minutes", str(tmp_path / "minutes"), "--start", "2019-01-23",
+            "--end", "2019-12-31", "--nulls", "0", "--gate-reps", "20", "--variants", str(vp), "--replication"]
+    a = B.main(args + ["--out", str(tmp_path / "a"), "--trial-log", str(tmp_path / "ta.csv")])
+    c = B.main(args + ["--dsr-var-exclude-replication", "--out", str(tmp_path / "c"), "--trial-log", str(tmp_path / "tc.csv")])
+    ga, gc = json.load(open(f"{a}/gate.json")), json.load(open(f"{c}/gate.json"))
+    assert ga["n_trials"] == gc["n_trials"] == 4                                      # b, f3, shadow, replication
+    log = pd.read_csv(tmp_path / "ta.csv").set_index("variant_id")["sharpe_1x"].astype(float)
+    ex = log.drop("b__replication").to_numpy() / np.sqrt(252)
+    assert gc["var_sr"] == pytest.approx(np.var(ex, ddof=1))                            # replication left out
+    assert ga["var_sr"] == pytest.approx(np.var(log.to_numpy() / np.sqrt(252), ddof=1))  # default: included
