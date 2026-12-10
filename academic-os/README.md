@@ -2,7 +2,7 @@
 
 A personal academic planning system: courses, tasks, scheduled study sessions, recurring study, workload and deadlines. It is built so that Moodle data can flow in later without changing the manual planning system.
 
-> **Moodle is not connected.** Access with a real account has not been proven yet. See [docs/moodle-feasibility.md](docs/moodle-feasibility.md).
+> **Moodle sign-in is built but not yet tried against the real university login.** It is tested against a fake Moodle + login page. See [docs/moodle-feasibility.md](docs/moodle-feasibility.md) and "Moodle sign-in" below.
 
 ## Status
 
@@ -16,7 +16,13 @@ A personal academic planning system: courses, tasks, scheduled study sessions, r
 | "Today": quick add, suggested focus, pace needed per day, missed-session recovery, course balance | Working, rule-based and transparent |
 | Export: full JSON backup, `.ics` calendar file | Working (standard downloads) |
 | Integration boundary (`SourceAdapter` → three-way merge) | Working, tested with hand-written fixtures |
-| Public sign-up, file storage, offline/PWA, visual design, study-availability per weekday | Not started (see "Before going public") |
+| Core 3: topics, 1–5 recall ratings, mastery, weak areas, exam-aware spaced reviews, prerequisites and study order | Working; unit + repository tests, API checked by hand end-to-end in the local Workers runtime |
+| Core 4: weekly study hours, auto-planner within the daily budget (button or 6-hourly cron), focus topic on Today | Working; unit + repository tests, API checked by hand end-to-end in the local Workers runtime |
+| Quiz links: each topic can hold a link to its quiz (e.g. on Moodle); reviews and the focus card show an “Open quiz” button next to the 1–5 rating. The app does not write or run quizzes | Working; API tests (http(s) only) and a browser run |
+| Core 5: phone reminders (Web Push, one message a day at your hour: today's sessions, due reviews, next exam, overdue) | Working; payload encryption matches the RFC 8291 test vector, VAPID signature verified, API/cron tests; in the browser the service worker shows the notification; in the Workers runtime the cron built, encrypted and sent a reminder that FCM accepted (410 for the test token). **Not yet tried on a real phone** |
+| Focus helpers: a daily quote (20 real, sourced quotes on order, focus and saying no) on Today and in the morning reminder; an exam countdown on Today (days left, prep done, whether the rest is planned or how much a day is missing, weak topics per exam); a weekly summary on the Week page and as a Sunday notification | Working; unit + API + cron tests, checked in the browser on desktop and iPhone size |
+| Moodle sign-in: each user saves their Moodle username/password once (sealed); every 3 hours the app signs in (Moodle form or university SSO via SAML), imports every enrolled course and the timeline deadlines, and copies course files (File resources and Folders) to the in-app Files page and/or the user's Google Drive (`drive.file` scope, folder per course) | Tested against a fake Moodle + identity provider and fake Drive; UI checked in the local Workers runtime with sample data. **Not tried against a real Moodle or a real Google account.** Fails plainly if the login asks for a code (MFA) |
+| Public sign-up, offline/PWA, visual design | Not started (see "Before going public") |
 
 ## Architecture
 
@@ -68,7 +74,8 @@ npm run check                           # typecheck + tests + build + deploy dry
 3. In Cloudflare Zero Trust, create a self-hosted Access application for the Worker's custom domain, with a policy that allows only your e-mail. Put its AUD tag and team domain into `ACCESS_AUD` and `ACCESS_TEAM_DOMAIN` and your address into `ALLOWED_EMAILS` (Worker variables). All three are required: without them, the API returns 503. `workers_dev` is off, so the only route in is the Access-protected one.
 4. Create the integration key: `openssl rand -base64 32 | npx wrangler secret put INTEGRATION_KEY`. Without it, calendar connections are unavailable (nothing is stored in clear).
    **Calendar feeds are off until you set `ICAL_ALLOWED_HOSTS`** (a comma-separated list of exact host names, for example `calendar.example.edu`). Feeds can only point to listed hosts, and the list is checked again before every request. This is a deliberate fail-closed default: the Worker must not fetch arbitrary URLs for authenticated users.
-5. Optional, to restore data from before accounts existed: set `LEGACY_OWNER_EMAIL` to your address, sign in, then use Settings → "Claim unowned data" once.
+5. Optional, phone reminders: `node scripts/vapid-keys.mjs`, then `npx wrangler secret put VAPID_PRIVATE_KEY` (the private line) and set `VAPID_PUBLIC_KEY` and `VAPID_SUBJECT` (`mailto:` your address) as variables. Each user turns reminders on per device in Settings. On iPhone, add the app to the Home Screen first (iOS 16.4+).
+6. Optional, to restore data from before accounts existed: set `LEGACY_OWNER_EMAIL` to your address, sign in, then use Settings → "Claim unowned data" once.
 7. Backups: D1 Time Travel, plus `npx wrangler d1 export academic-os --remote --output backup.sql` whenever you want an offline copy.
 
 ## Devices
@@ -91,6 +98,8 @@ Files: the server has no file storage yet. Tasks hold links. Exports are plain d
 - **Calendar feeds (outbound fetch).** A feed URL must be `https`, have no credentials and no explicit port, name a public host (no IP literal, no single-label or localhost name), and its host must be in `ICAL_ALLOWED_HOSTS`. The check runs on input and again before every request. Redirects are not followed. Each request has a 10 s timeout, the body is capped at 2 MiB (streamed, cut off at the cap), and an import is refused above 500 events. Errors are reported as fixed codes (`feed_unreachable`, `feed_redirect`, `feed_not_calendar`, …). No URL and no response text is stored, logged, or returned. A run holds a per-integration lease (5 min, expires on its own), and a manual "Sync now" is refused within 5 minutes of the last sync. The URL is sealed with AES-256-GCM under `INTEGRATION_KEY` and bound to its owner and row, so a copied ciphertext fails to open.
 - **Known limits of this approach.** The Workers runtime does not let code pin the IP address it connects to, so DNS answers for an allowed name are trusted as the platform gives them (no DNS-rebinding protection beyond that). The allowlist is exact-match, and because redirects are not followed, an allowed host cannot send the Worker on to a second destination. Whether the platform itself blocks requests to private address space was not verified in this environment.
 
+- **Phone reminders (Web Push).** The browser's subscription (push-service URL + public keys) is stored per user and device (at most 10). The Worker only ever sends to known push services (FCM, Mozilla, Apple, Windows; https, no port), so a forged subscription cannot make it fetch another URL. Payloads are encrypted for the device (RFC 8291) and signed with the server's VAPID key (RFC 8292) using WebCrypto only. The cron now runs hourly: reminders go out in the first run in the 3 hours after the user's hour, once per local day (the day is claimed before sending), and nothing is sent on an empty day. Devices that answer 404/410, or fail 5 times in a row, are removed. The other cron jobs still run every 6 hours.
+
 - **Planning.** "Suggested focus" uses ordered rules, not a score: overdue work; then deadline work by the daily amount it still needs; then undated work by priority, favouring the least-studied course. Suggestions are capped by the daily study budget minus what is already planned today.
 
 ### Before going public
@@ -102,3 +111,12 @@ Files: the server has no file storage yet. Tasks hold links. Exports are plain d
 5. **Migrations are not atomic across files.** A migration file is one or more statements; D1 batches are transactional, but applying a file that fails part-way can leave the schema partly changed. Recovery: check `d1_migrations` and the schema (`wrangler d1 execute … --command ".schema"`), finish or undo the partial change by hand, then re-apply. Keep each new migration to one logical change and additive where possible.
 6. **Availability** is a single daily number. Per-weekday or per-date availability needs its own table and UI.
 7. **Backups**: D1 Time Travel plus the JSON export. Add a scheduled off-platform export before real data matters.
+
+## Moodle sign-in (security notes)
+
+- **What is stored:** the Moodle site, username and the password sealed with AES-256-GCM under `INTEGRATION_KEY`, bound to the owner and row (a copied ciphertext does not open). The API never returns it; nothing logs it. "Disconnect" deletes it.
+- **Where it goes:** only to the hosts in `MOODLE_ALLOWED_HOSTS` (the Moodle site and its login host). Every redirect hop is checked against that list; anything else is refused before the request is made.
+- **Often this is the user's whole university account** (mail, grades, registration), not only Moodle. Settings says so next to the password field.
+- **Login with a code (MFA) cannot be automated.** The sync stops with `moodle_mfa_required`; the calendar link remains as a fallback.
+- **Files:** at most 25 MB each, 15 per run (the rest follow next run). Served only as attachments (`application/octet-stream`, `nosniff`), never rendered on the app's origin. Google Drive uses the `drive.file` scope: the app sees only what it created. The refresh token is sealed like the password; the consent `state` is random, single-use, bound to the user and expires in 10 minutes.
+- **Deploy:** run migration 0010, `wrangler r2 bucket create academic-os-files`, set `MOODLE_ALLOWED_HOSTS` (e.g. `moodle.tau.ac.il,nidp.tau.ac.il`) and optionally `MOODLE_DEFAULT_SITE`. For Drive: create an OAuth client (Web application) in Google Cloud with the Drive API on, redirect URI `https://<your app>/api/drive/callback`, then set `GOOGLE_CLIENT_ID` and `wrangler secret put GOOGLE_CLIENT_SECRET`. A sync makes many requests (one per file resource); the Workers Paid plan's request limit is assumed.

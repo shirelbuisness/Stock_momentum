@@ -4,6 +4,11 @@ import { createCourse, deleteCourse, listCourses, parseCourseInput, updateCourse
 import { exportCalendar, exportWorkspace } from '../repo/export';
 import { isLegacyOwner, claimLegacyRows, legacyStatus } from '../repo/ownership';
 import { getOverview } from '../repo/overview';
+import { weeklySummary } from '../repo/weekly';
+import { downloadCourseFile, listCourseFiles } from '../repo/course-files';
+import { disconnectDrive, driveStatus, finishDrive, startDrive } from '../repo/drive';
+import { connectAccount, disconnectAccount, getAccount, getAccountRow, parseAccountInput, updateAccount } from '../repo/moodle-account';
+import { syncMoodleAccount, type MoodleConfig } from '../moodle/sync';
 import { createRule, deleteRule, listRules, materializeAll, parseRuleInput, updateRule } from '../repo/recurrences';
 import {
   createSession, deleteSession, listSessions, parseSessionInput, parseSplitInput, splitTask, updateSession,
@@ -16,7 +21,13 @@ import {
   updateTask, type NewTask,
 } from '../repo/tasks';
 import { parseUserPatch, updateUser, type User } from '../repo/users';
-import { ConflictError, NotFoundError, PreconditionRequiredError, requireVersion } from '../repo/util';
+import { ConflictError, HttpError, NotFoundError, PreconditionRequiredError, requireVersion } from '../repo/util';
+import {
+  addPrerequisite, createTopic, deleteTopic, getTaskTopics, getTopicSummary, listRatings, listTopics, materializeReviews,
+  parseRatingInput, parseTopicInput, rateTopic, removePrerequisite, setTaskTopics, studyPlan, updateTopic, weakAreas,
+} from '../repo/topics';
+import { autoPlan, listWindows, setWindows } from '../repo/planner';
+import { deleteSubscription, parseSubscription, saveSubscription, sendTest, countDevices, type PushConfig } from '../repo/push';
 import type { KeyRing } from '../sync/secrets';
 import { syncUserIntegrations, type FeedConfig } from '../sync/integrations';
 
@@ -32,6 +43,10 @@ export interface ApiContext {
   /** Calendar hosts this deployment trusts (ICAL_ALLOWED_HOSTS). Empty = feeds disabled. */
   icalAllowedHosts: string[];
   fetchFn?: typeof fetch;
+  /** Web Push (VAPID keys); null when not configured. */
+  push?: PushConfig | null;
+  /** Moodle sign-in, file storage and Google Drive; null when not configured. */
+  moodle?: MoodleConfig | null;
 }
 
 type Handler = (ctx: ApiContext, req: Request, params: Record<string, string>, url: URL) => Promise<unknown>;
@@ -50,8 +65,10 @@ const feedConfig = (c: ApiContext): FeedConfig => ({ allowedHosts: c.icalAllowed
 const tz = (c: ApiContext) => c.user.timezone;
 const me = (c: ApiContext, u: User = c.user) => ({
   timezone: u.timezone, week_start: u.week_start, daily_study_minutes: u.daily_study_minutes,
-  email: u.email, version: u.version,
+  email: u.email, version: u.version, auto_plan: u.auto_plan === 1,
   integrations_available: !!c.ring,
+  push_public_key: c.push?.keys.publicKey ?? null,
+  reminder_hour: u.reminder_hour,
   is_legacy_owner: isLegacyOwner(u.email, c.legacyOwnerEmail),
 });
 
@@ -63,8 +80,51 @@ route('PATCH', '/api/me', async (c, r) => {
 
 route('GET', '/api/overview', async (c) => {
   await materializeAll(c.db, c.now(), uid(c));
+  await materializeReviews(c.db, uid(c), tz(c), c.now());
   return getOverview(c.db, uid(c), c.now(), tz(c), c.user.daily_study_minutes);
 });
+
+route('GET', '/api/weekly-summary', async (c) => {
+  await materializeReviews(c.db, uid(c), tz(c), c.now());
+  return weeklySummary(c.db, c.user, c.now());
+});
+
+// ---- Moodle account, course files, Google Drive ----
+const moodleHosts = (c: ApiContext) => c.moodle?.allowedHosts ?? [];
+const driveRedirect = (u: URL) => `${u.origin}/api/drive/callback`;
+route('GET', '/api/moodle', async (c) => ({
+  available: moodleHosts(c).length > 0 && !!c.ring,
+  default_site: c.moodle?.defaultSite ?? null,
+  files_available: !!c.moodle?.files,
+  account: await getAccount(c.db, uid(c)),
+  drive: await driveStatus(c.db, uid(c), c.moodle?.google ?? null),
+}));
+route('POST', '/api/moodle', async (c, r) => connectAccount(c.db, c.ring, uid(c), parseAccountInput(await body(r), false, moodleHosts(c)), c.now()));
+route('PATCH', '/api/moodle', async (c, r) => {
+  const b = await body(r);
+  return updateAccount(c.db, c.ring, uid(c), parseAccountInput(b, true, moodleHosts(c)), requireVersion(b), c.now());
+});
+route('DELETE', '/api/moodle', async (c) => { await disconnectAccount(c.db, uid(c)); return { ok: true }; });
+route('POST', '/api/moodle/sync', async (c) => {
+  const row = await getAccountRow(c.db, uid(c));
+  if (!row) throw new NotFoundError('moodle account', 'me');
+  if (!c.moodle) throw new HttpError(503, 'moodle_not_configured', 'Moodle sign-in is not set up on this server');
+  return syncMoodleAccount(c.db, c.ring, row, new Date(c.now()), c.moodle, { manual: true });
+});
+route('GET', '/api/files', async (c) => listCourseFiles(c.db, uid(c)));
+route('GET', '/api/files/:id/download', async (c, _r, p) => downloadCourseFile(c.db, c.moodle?.files ?? null, uid(c), p.id!, c.now()));
+route('POST', '/api/drive/connect', async (c, _r, _p, u) => startDrive(c.db, c.moodle?.google ?? null, c.ring, uid(c), driveRedirect(u), c.now()));
+route('GET', '/api/drive/callback', async (c, _r, _p, u) => {
+  let ok = 'ok';
+  if (u.searchParams.get('error')) ok = 'cancelled';
+  else {
+    try {
+      await finishDrive(c.db, c.moodle?.google ?? null, c.ring, uid(c), u.searchParams.get('state'), u.searchParams.get('code'), driveRedirect(u), c.now());
+    } catch { ok = 'failed'; }
+  }
+  return new Response(null, { status: 303, headers: { location: `/#/settings?drive=${ok}` } });
+});
+route('DELETE', '/api/drive', async (c) => { await disconnectDrive(c.db, uid(c)); return { ok: true }; });
 
 route('GET', '/api/courses', (c, _r, _p, u) => listCourses(c.db, uid(c), u.searchParams.get('archived') === '1'));
 route('POST', '/api/courses', async (c, r) => createCourse(c.db, uid(c), parseCourseInput(await body(r), false), c.now()));
@@ -115,6 +175,38 @@ route('PATCH', '/api/recurrences/:id', async (c, r, p) => {
 });
 route('DELETE', '/api/recurrences/:id', async (c, _r, p) => { await deleteRule(c.db, uid(c), p.id!, c.now()); return { ok: true }; });
 
+// Core 3: topics, mastery, spaced review, prerequisites.
+const courseFilter = (u: URL) => ({ course_id: u.searchParams.get('course_id') ?? undefined });
+route('GET', '/api/topics', (c, _r, _p, u) =>
+  listTopics(c.db, uid(c), tz(c), c.now(), { ...courseFilter(u), all: u.searchParams.get('all') === '1' }));
+route('POST', '/api/topics', async (c, r) => createTopic(c.db, uid(c), parseTopicInput(await body(r), false), c.now()));
+route('GET', '/api/topics/weak', (c, _r, _p, u) => weakAreas(c.db, uid(c), tz(c), c.now(), courseFilter(u)));
+route('GET', '/api/topics/plan', (c, _r, _p, u) => studyPlan(c.db, uid(c), tz(c), c.now(), courseFilter(u)));
+route('GET', '/api/topics/:id', (c, _r, p) => getTopicSummary(c.db, uid(c), p.id!, tz(c), c.now()));
+route('PATCH', '/api/topics/:id', async (c, r, p) => {
+  const b = await body(r);
+  return updateTopic(c.db, uid(c), p.id!, parseTopicInput(b, true), requireVersion(b), c.now());
+});
+route('DELETE', '/api/topics/:id', async (c, _r, p) => { await deleteTopic(c.db, uid(c), p.id!); return { ok: true }; });
+route('GET', '/api/topics/:id/ratings', (c, _r, p) => listRatings(c.db, uid(c), p.id!));
+route('POST', '/api/topics/:id/ratings', async (c, r, p) => rateTopic(c.db, uid(c), p.id!, parseRatingInput(await body(r)), tz(c), c.now()));
+route('POST', '/api/topics/:id/prerequisites', async (c, r, p) => addPrerequisite(c.db, uid(c), p.id!, await body(r), c.now()));
+route('DELETE', '/api/topics/:id/prerequisites/:requires', async (c, _r, p) => {
+  await removePrerequisite(c.db, uid(c), p.id!, p.requires!);
+  return { ok: true };
+});
+route('GET', '/api/tasks/:id/topics', (c, _r, p) => getTaskTopics(c.db, uid(c), p.id!));
+route('PUT', '/api/tasks/:id/topics', async (c, r, p) => setTaskTopics(c.db, uid(c), p.id!, await body(r)));
+
+// Core 4: study hours and the auto-planner (auto_plan itself is a field of /api/me).
+route('GET', '/api/study-windows', (c) => listWindows(c.db, uid(c)));
+route('PUT', '/api/study-windows', async (c, r) => setWindows(c.db, uid(c), await body(r), c.now()));
+route('POST', '/api/plan/auto', async (c) => {
+  await materializeAll(c.db, c.now(), uid(c));
+  await materializeReviews(c.db, uid(c), tz(c), c.now());
+  return autoPlan(c.db, uid(c), tz(c), c.user.daily_study_minutes, c.now());
+});
+
 route('GET', '/api/integrations', (c) => listIntegrations(c.db, uid(c)));
 route('POST', '/api/integrations', async (c, r) => createIntegration(c.db, c.ring, uid(c), parseIntegrationInput(await body(r), false, c.icalAllowedHosts), c.now()));
 route('PATCH', '/api/integrations/:id', async (c, r, p) => {
@@ -160,6 +252,14 @@ const json = (data: unknown, status = 200) =>
     headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' },
   });
 
+route('GET', '/api/push/devices', async (c) => ({ devices: await countDevices(c.db, uid(c)) }));
+route('POST', '/api/push/subscriptions', async (c, r) => {
+  if (!c.push) throw new HttpError(503, 'push_not_configured', 'Phone reminders need VAPID keys on the server.');
+  return saveSubscription(c.db, uid(c), parseSubscription(await body(r)), c.now());
+});
+route('POST', '/api/push/unsubscribe', async (c, r) => deleteSubscription(c.db, uid(c), await body(r)));
+route('POST', '/api/push/test', async (c) => sendTest(c.db, uid(c), c.push ?? null, c.now()));
+
 export async function handleApi(ctx: ApiContext, req: Request): Promise<Response> {
   const url = new URL(req.url);
   let methodMatched = false;
@@ -171,12 +271,14 @@ export async function handleApi(ctx: ApiContext, req: Request): Promise<Response
     try {
       const out = await h(ctx, req, m.groups ?? {}, url);
       if (out instanceof Response) return out;
-      return json(out, req.method === 'POST' && !url.pathname.endsWith('/sync/run') && !url.pathname.endsWith('/claim') ? 201 : 200);
+      const created = req.method === 'POST' && !/\/(sync\/run|claim|plan\/auto|push\/unsubscribe|push\/test|moodle\/sync|drive\/connect)$/.test(url.pathname);
+      return json(out, created ? 201 : 200);
     } catch (e) {
       if (e instanceof ValidationError) return json({ error: e.message, field: e.field }, 400);
       if (e instanceof NotFoundError) return json({ error: e.message }, 404);
       if (e instanceof PreconditionRequiredError) return json({ error: e.message }, 428);
       if (e instanceof ForbiddenError) return json({ error: 'forbidden' }, 403);
+      if (e instanceof HttpError) return json({ error: e.message, code: e.code }, e.status);
       if (e instanceof ConflictError) {
         // The client keeps its unsaved input and gets the latest version to reconcile.
         return json({ error: 'stale_version', current: e.current }, 409);

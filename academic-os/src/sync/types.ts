@@ -36,6 +36,8 @@ export interface SourceSnapshot {
    * `null` = the snapshot is not complete; never mark anything missing.
    */
   window: { from: string; to: string } | null;
+  /** Courses to create or rename even when no item belongs to them yet (e.g. every enrolled course). */
+  courses?: ExternalCourse[];
 }
 
 export interface SourceAdapter {

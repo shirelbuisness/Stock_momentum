@@ -113,3 +113,45 @@ tr.neglected td:first-child { font-weight: 600; }
   .top nav a { padding: 10px 12px; }
 }
 @media (prefers-reduced-motion: reduce) { * { scroll-behavior: auto !important; } }
+/* Core 3: topics */
+.topics li, .topic { display: flex; flex-direction: column; gap: 4px; padding: 8px 0; border-bottom: 1px solid var(--line); }
+.topics li:last-child { border-bottom: 0; }
+ul.topics.card { padding: 4px 12px; }
+.topic-head { display: flex !important; flex-direction: row !important; gap: 8px; align-items: center; flex-wrap: wrap; }
+.topic .meta { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
+.rate { display: inline-flex; gap: 2px; flex-wrap: wrap; } .rate button { min-width: 36px; }
+.rate .r1, .rate .r2 { color: var(--danger); }
+.warn-text { color: var(--warn); }
+.chip-inline { display: inline-flex; gap: 4px; align-items: center; padding: 0 8px; border: 1px solid var(--line); border-radius: 12px; }
+.plan { margin: 0; padding-left: 1.4em; } .plan li { padding: 2px 0; } .plan li.blocked { color: var(--muted); }
+/* Core 4: focus topic and study hours */
+.card.focus { border-color: var(--accent); }
+.hours li { padding: 2px 0; margin: 0; }
+
+.error { color: var(--danger); }
+.quiz-link { display: inline-flex; align-items: center; gap: 4px; margin: 6px 0; text-decoration: none; }
+/* Daily quote */
+.quote { margin: 0 0 16px; padding: 10px 14px; border-left: 3px solid var(--accent); background: var(--surface); border-radius: 0 8px 8px 0; }
+.quote blockquote { margin: 0; font-style: italic; }
+.quote figcaption { margin-top: 4px; font-size: .85rem; }
+/* Exam countdown */
+.exams li.exam { display: flex; gap: 12px; align-items: flex-start; padding: 8px 0; border-top: 1px solid var(--line); }
+.exams li.exam:first-child { border-top: 0; }
+.exam .days { min-width: 52px; text-align: center; border: 1px solid var(--line); border-radius: 8px; padding: 4px; line-height: 1.1; }
+.exam .days strong { display: block; font-size: 1.4rem; } .exam .days span { font-size: .75rem; color: var(--muted); }
+.exam.at_risk .days { border-color: var(--danger); color: var(--danger); }
+.exam.needs_plan .days { border-color: var(--warn); }
+.bar { height: 6px; border-radius: 3px; background: var(--line); margin: 6px 0 4px; overflow: hidden; }
+.bar span { display: block; height: 100%; background: var(--accent); }
+.pace.at_risk { color: var(--danger); } .pace.needs_plan { color: var(--warn); } .pace.on_pace, .pace.ready { color: #2e8b57; }
+/* Weekly summary */
+.weekly-cols { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 16px; }
+.weekly-cols p { margin: 0 0 6px; }
+/* Moodle + files */
+.stack-form { display: grid; gap: 10px; max-width: 520px; }
+.stack-form p { margin: 0; }
+.ok { color: #2e8b57; }
+.file-list li { display: flex; gap: 8px; padding: 8px 0; border-top: 1px solid var(--line); }
+.file-list li:first-child { border-top: 0; }
+.file-list a { font-weight: 550; word-break: break-word; }
+.badge.new-badge { border-color: var(--accent); color: var(--accent); }

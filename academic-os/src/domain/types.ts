@@ -40,6 +40,8 @@ export interface Task {
   notes: string | null;
   recurrence_rule_id: string | null;
   occurrence_date: string | null;
+  /** Set on review tasks generated for a topic (Core 3). */
+  review_topic_id: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -63,6 +65,8 @@ export interface StudySession {
   status: SessionStatus;
   actual_minutes: number | null;
   notes: string | null;
+  /** 1 = placed by the auto-planner. */
+  auto: 0 | 1;
   created_at: string;
   updated_at: string;
 }
@@ -103,4 +107,38 @@ export interface SyncRun {
   missing: number;
   conflicts: number;
   error: string | null;
+}
+
+export interface Topic {
+  id: string;
+  user_id: string;
+  course_id: string | null;
+  name: string;
+  notes: string | null;
+  /** Where this topic's quiz lives (e.g. the Moodle quiz). The app links to it; it does not run quizzes. */
+  quiz_url: string | null;
+  active: 0 | 1;
+  review_interval_days: number | null;
+  next_review_on: string | null;
+  version: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface TopicRating {
+  id: string;
+  topic_id: string;
+  rating: number;
+  rated_at: string;
+  task_id: string | null;
+  session_id: string | null;
+}
+
+export interface StudyWindow {
+  id: string;
+  user_id: string;
+  weekday: number;
+  start_time: string;
+  end_time: string;
+  created_at: string;
 }

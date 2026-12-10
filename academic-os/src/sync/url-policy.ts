@@ -68,6 +68,9 @@ export type FeedErrorCode =
   | 'feed_too_large'       // body or event count over the limit
   | 'feed_not_calendar'    // body is not an iCalendar document
   | 'feed_host_not_allowed'
+  | 'moodle_login_failed'  // the login page refused the username or password
+  | 'moodle_mfa_required'  // the login asked for a second factor (code), which can't be automated
+  | 'moodle_unexpected_page' // the login or a Moodle page looked different from what we expect
   | 'import_failed';       // anything else; details are not stored
 
 /** Stored and shown to users: a fixed vocabulary, so no response text or URL can leak. */

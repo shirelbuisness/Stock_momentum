@@ -1,10 +1,13 @@
 import type { Db } from '../db';
 import { courseBalance, requiredDailyPace, suggestToday, type BalanceSession, type CourseBalance, type PlanTask, type Suggestion } from '../domain/planning';
 import { addDays, localDate, zonedToUtc } from '../domain/time';
+import { examCountdown, type ExamCountdown } from '../domain/exams';
+import { quoteFor, type Quote } from '../domain/quotes';
 import type { SyncRun } from '../domain/types';
 import { dueBucket, type DueBucket } from '../domain/workload';
 import { listMissedSessions, listSessions, type AgendaSession } from './sessions';
 import { listTasksWithProgress, type TaskWithProgress } from './tasks';
+import { examCoverage, weakAreas, type WeakArea } from './topics';
 
 export interface Overview {
   now: string;
@@ -32,6 +35,14 @@ export interface Overview {
   missed: AgendaSession[];
   agenda: AgendaSession[];
   last_sync: SyncRun | null;
+  /** The five most urgent weak topics (Core 3): nearest exam first, then weakest. */
+  weak_areas: WeakArea[];
+  /** One topic to study today: the weakest topic before the nearest exam (≤ 21 days), if any. */
+  focus: WeakArea | null;
+  /** Upcoming exams and quizzes (≤ 60 days): days left and whether the prep is on pace. */
+  exams: ExamCountdown[];
+  /** Today's quote (the same one the phone reminder carries). */
+  quote: Quote;
 }
 
 export async function getOverview(db: Db, userId: string, now: string, tz: string, dailyMinutes: number): Promise<Overview> {
@@ -50,12 +61,16 @@ export async function getOverview(db: Db, userId: string, now: string, tz: strin
     buckets[dueBucket(t.due_at, now, dueLocal, today, weekEnd)].push(t);
     if (t.progress.remaining === null) w.unestimated_tasks += 1;
     else w.remaining_minutes += t.progress.remaining;
-    if (t.due_at && t.due_at <= in7d && t.progress.unscheduled) {
+    // Short review tasks are done whenever there's a gap; they don't need a planned session.
+    if (t.due_at && t.due_at <= in7d && t.progress.unscheduled && !t.review_topic_id) {
       w.due_next_7d_unscheduled_minutes += t.progress.unscheduled;
       w.at_risk.push({ id: t.id, title: t.title, due_at: t.due_at, unscheduled: t.progress.unscheduled });
     }
+    // A review dated later must not be pulled forward: doing it early defeats the spacing.
+    const futureReview = !!t.review_topic_id && !!t.occurrence_date && t.occurrence_date > today;
     plan.push({ id: t.id, title: t.title, course_id: t.course_id, priority: t.priority, due_at: t.due_at,
-      due_local: dueLocal, remaining: t.progress.remaining, unscheduled: t.progress.unscheduled, open: true });
+      due_local: dueLocal, remaining: t.progress.remaining, unscheduled: futureReview ? 0 : t.progress.unscheduled, open: true,
+      review: !!t.review_topic_id });
   }
   w.required_daily_minutes = requiredDailyPace(plan, now, today);
 
@@ -84,6 +99,7 @@ export async function getOverview(db: Db, userId: string, now: string, tz: strin
   const last_sync = await db.prepare('SELECT * FROM sync_runs WHERE user_id = ? ORDER BY started_at DESC LIMIT 1')
     .bind(userId).first<SyncRun>();
   const leftToday = Math.max(0, dailyMinutes - w.planned_today_minutes);
+  const weak = await weakAreas(db, userId, tz, now);
   const sug = suggestToday(plan, now, today, {
     budgetMinutes: leftToday,
     courseStudied7d: new Map(balance.map((b) => [b.course_id, b.done_last_7d_minutes])),
@@ -96,5 +112,9 @@ export async function getOverview(db: Db, userId: string, now: string, tz: strin
     courses: balance,
     missed: await listMissedSessions(db, userId, now),
     agenda, last_sync,
+    weak_areas: weak.slice(0, 5),
+    focus: weak.find((x) => x.exam_in_days !== null && x.exam_in_days <= 21 && !x.topic.review_due) ?? null,
+    exams: examCountdown(tasks, now, tz, dailyMinutes, await examCoverage(db, userId, tz, now)),
+    quote: quoteFor(today),
   };
 }

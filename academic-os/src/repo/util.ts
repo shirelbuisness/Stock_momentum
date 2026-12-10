@@ -49,3 +49,10 @@ export function updateWhere(
   const sql = `UPDATE ${table} SET ${keys.map((k) => `${k} = ?`).join(', ')} WHERE ${where}`;
   return db.prepare(sql).bind(...keys.map((k) => fields[k]), ...whereArgs);
 }
+
+/** An error with a status and a message that is safe to show the user (rate limits, missing setup). */
+export class HttpError extends Error {
+  constructor(readonly status: number, readonly code: string, message: string) {
+    super(message);
+  }
+}

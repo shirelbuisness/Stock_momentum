@@ -1,9 +1,12 @@
+import { MoodleCard } from './moodle';
+import { RemindersCard } from './reminders';
 import { useEffect, useState } from 'preact/hooks';
 import { TASK_TYPES, type RecurrenceRule, type SyncRun, type TaskType } from '../../src/domain/types';
 import { api, type Integration, type LegacyStatus } from './api';
 import { fmtDateTime, todayLocalDate, TYPE_LABEL, WEEKDAYS } from './format';
 import type { AppCtx } from './main';
 import { CourseDot } from './views';
+import { StudyHoursCard } from './planner';
 
 const PALETTE = ['#4f6bed', '#d9534f', '#2e9d5b', '#e08e0b', '#8a4fd8', '#13a3b5', '#c2407a', '#6b7280'];
 
@@ -159,6 +162,9 @@ export function SettingsView({ ctx }: { ctx: AppCtx }) {
         </form>
         <p class="muted small">“Suggested focus today” never adds up to more than this, minus what is already planned for today.</p>
       </section>
+      <MoodleCard ctx={ctx} />
+      <StudyHoursCard ctx={ctx} />
+      <RemindersCard ctx={ctx} />
       <section class="card">
         <h3>Your data</h3>
         <p class="muted small">Downloads work in any browser. The calendar file imports into Google Calendar, Outlook, Apple Calendar and others; it is a snapshot, so download it again after changes.</p>
@@ -168,7 +174,7 @@ export function SettingsView({ ctx }: { ctx: AppCtx }) {
         </div>
       </section>
       <section class="card">
-        <h3>Calendar connections (optional)</h3>
+        <h3>Calendar link (optional, instead of Moodle sign-in)</h3>
         <p class="muted small">Connect a calendar feed (for example a learning platform's calendar export) to import deadlines. Your feed link is stored encrypted and is never shown again. Tasks you edit keep your changes.</p>
         {!ctx.me.integrations_available && <p class="note">Not available: the server has no integration key configured.</p>}
         {integrations && integrations.map((i) => (

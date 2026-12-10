@@ -1,10 +1,14 @@
 import { DEFAULT_TZ } from '../domain/time';
 import { materializeAll } from '../repo/recurrences';
+import { autoPlanAll } from '../repo/planner';
+import { materializeReviewsAll } from '../repo/topics';
 import { resolveUser, type Identity } from '../repo/users';
 import { loadKeyRing, type KeyRing } from '../sync/secrets';
 import { syncDueIntegrations } from '../sync/integrations';
+import { syncDueMoodleAccounts, type FileStore, type MoodleConfig } from '../moodle/sync';
 import { parseAllowedHosts } from '../sync/url-policy';
 import { handleApi } from './api';
+import { sendDueReminders, type PushConfig } from '../repo/push';
 import { verifyAccessJwt } from './auth';
 
 export interface Env {
@@ -25,6 +29,38 @@ export interface Env {
   LEGACY_OWNER_EMAIL?: string;
   /** Comma-separated exact calendar host names users may connect. Unset = no feeds (fail closed). */
   ICAL_ALLOWED_HOSTS?: string;
+  /** Web Push (VAPID). Generate with `node scripts/vapid-keys.mjs`. All three set = reminders on. */
+  VAPID_PUBLIC_KEY?: string;
+  /** Secret. */
+  VAPID_PRIVATE_KEY?: string;
+  /** Contact for push services, e.g. "mailto:you@example.com". */
+  VAPID_SUBJECT?: string;
+  /** Moodle sign-in: exact hosts of the Moodle site and its login (identity provider), comma-separated. Unset = off. */
+  MOODLE_ALLOWED_HOSTS?: string;
+  /** Optional: the Moodle site pre-filled in Settings, e.g. https://moodle.example.edu/2026/ */
+  MOODLE_DEFAULT_SITE?: string;
+  /** R2 bucket for course files (in-app downloads). Optional. */
+  FILES?: R2Bucket;
+  /** Google Drive (optional): OAuth client of a Google Cloud project with the Drive API on. */
+  GOOGLE_CLIENT_ID?: string;
+  /** Secret. */
+  GOOGLE_CLIENT_SECRET?: string;
+}
+
+function moodleConfig(env: Env): MoodleConfig | null {
+  const allowedHosts = parseAllowedHosts(env.MOODLE_ALLOWED_HOSTS);
+  if (!allowedHosts.length) return null;
+  return {
+    allowedHosts,
+    files: (env.FILES as unknown as FileStore | undefined) ?? null,
+    google: env.GOOGLE_CLIENT_ID && env.GOOGLE_CLIENT_SECRET ? { clientId: env.GOOGLE_CLIENT_ID, clientSecret: env.GOOGLE_CLIENT_SECRET } : null,
+    defaultSite: env.MOODLE_DEFAULT_SITE ?? null,
+  };
+}
+
+function pushConfig(env: Env): PushConfig | null {
+  if (!env.VAPID_PUBLIC_KEY || !env.VAPID_PRIVATE_KEY || !env.VAPID_SUBJECT) return null;
+  return { keys: { publicKey: env.VAPID_PUBLIC_KEY, privateKey: env.VAPID_PRIVATE_KEY, subject: env.VAPID_SUBJECT } };
 }
 
 const DEV_IDENTITY: Identity = { subject: 'dev:local', email: 'dev@localhost' };
@@ -78,15 +114,29 @@ export default {
     return handleApi({
       db: env.DB, user, now, ring, legacyOwnerEmail: env.LEGACY_OWNER_EMAIL,
       icalAllowedHosts: parseAllowedHosts(env.ICAL_ALLOWED_HOSTS),
+      push: pushConfig(env),
+      moodle: moodleConfig(env),
     }, req);
   },
 
   async scheduled(_event: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
     ctx.waitUntil((async () => {
       const now = new Date();
-      await materializeAll(env.DB, now.toISOString());
+      // Hourly trigger: reminders every hour (each user's own hour); the rest every 6 hours.
+      const push = pushConfig(env);
+      if (push) await sendDueReminders(env.DB, push, now.toISOString()).catch((e) => console.error('reminders', e instanceof Error ? e.message : e));
+      // Moodle every 3 hours: files arrive in batches, so a big first import catches up within a day.
       const ring = await loadKeyRing(env.INTEGRATION_KEY).catch(() => null);
+      const moodle = moodleConfig(env);
+      if (ring && moodle && now.getUTCHours() % 3 === 0) {
+        await syncDueMoodleAccounts(env.DB, ring, now, moodle).catch((e) => console.error('moodle', e instanceof Error ? e.message : e));
+      }
+      if (now.getUTCHours() % 6 !== 0) return;
+      await materializeAll(env.DB, now.toISOString());
       if (ring) await syncDueIntegrations(env.DB, ring, now, { allowedHosts: parseAllowedHosts(env.ICAL_ALLOWED_HOSTS) });
+      // After sync, so new deadlines get reviews and sessions in the same run.
+      await materializeReviewsAll(env.DB, now.toISOString());
+      await autoPlanAll(env.DB, now.toISOString());
     })());
   },
 } satisfies ExportedHandler<Env>;

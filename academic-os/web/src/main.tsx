@@ -2,8 +2,10 @@ import { render } from 'preact';
 import { useCallback, useEffect, useState } from 'preact/hooks';
 import type { Course } from '../../src/domain/types';
 import { api, ApiError, type Me } from './api';
+import { FilesView } from './moodle';
 import { CoursesView, RecurringView, SettingsView } from './settings';
 import { TaskPanel } from './task-panel';
+import { TopicsView } from './topics';
 import { OverviewView, TasksView, WeekView } from './views';
 import './styles.css';
 
@@ -18,10 +20,10 @@ export interface AppCtx {
   reportError: (e: unknown) => void;
 }
 
-const VIEWS = { overview: 'Today', tasks: 'Tasks', week: 'Week', courses: 'Courses', recurring: 'Recurring', settings: 'Settings' } as const;
+const VIEWS = { overview: 'Today', tasks: 'Tasks', week: 'Week', topics: 'Topics', files: 'Files', courses: 'Courses', recurring: 'Recurring', settings: 'Settings' } as const;
 type View = keyof typeof VIEWS;
 const viewFromHash = (): View => {
-  const h = location.hash.replace('#/', '') as View;
+  const h = location.hash.replace('#/', '').split('?')[0] as View;
   return h in VIEWS ? h : 'overview';
 };
 const deviceTz = () => Intl.DateTimeFormat().resolvedOptions().timeZone;
@@ -90,6 +92,8 @@ function App() {
         {view === 'overview' && <OverviewView ctx={ctx} />}
         {view === 'tasks' && <TasksView ctx={ctx} />}
         {view === 'week' && <WeekView ctx={ctx} />}
+        {view === 'topics' && <TopicsView ctx={ctx} />}
+        {view === 'files' && <FilesView ctx={ctx} />}
         {view === 'courses' && <CoursesView ctx={ctx} />}
         {view === 'recurring' && <RecurringView ctx={ctx} />}
         {view === 'settings' && <SettingsView ctx={ctx} />}

@@ -1,11 +1,68 @@
 # Academic OS Handoff — Next Session
 
-**Status:** Foundation complete, hardened, 121 tests passing. Ready for learning layer.  
-**Branch:** `claude/academic-os-foundation-c7qjvh` (3 unpushed commits)  
+**Status:** Foundation + Core 3 (learning layer) + Core 4 (auto-planning) + Core 5 (quiz links, phone reminders, API tests) + focus helpers (daily quote, exam countdown, weekly summary) + Moodle sign-in with course files (app and/or Google Drive) built. 174 tests passing.  
+**Branch:** foundation on `claude/academic-os-foundation-c7qjvh`; Core 3 + 4 in PR #2 from `claude/project-thread-4me4ws`  
 **Date:** 2026-12-09  
-**Next:** Build Core 3 (mastery tracking + SRS + prerequisites)
+**Next:** Shilly tries it on one real course; then the Moodle probe on real TAU data (see section 6)
 
 ---
+
+## 0. Core 3 + Core 4 (built 2026-12-09, PR #2)
+
+Built in a separate session, then merged onto this foundation (per-user rows, versions, budget).
+Design was simplified from the plan in the old section 6: self-ratings instead of an evidence table,
+exams are ordinary `quiz`/`exam_prep` tasks instead of an `exam_schedule` table.
+
+**Core 3: learning layer** (`migrations/0005_learning.sql`, `src/domain/mastery.ts`, `src/repo/topics.ts`, `web/src/topics.tsx`)
+- `topics` (user_id, version), `topic_ratings`, `task_topics`, `topic_prerequisites`; `tasks.review_topic_id`.
+- Ratings 1–5 with fixed meanings (1 couldn't recall … 5 could teach it). Mastery = recency-weighted mean (half-life 30 d); weak < 3 or unrated; stale after 30 d.
+- Spaced review ladder 1/3/7/14/30 d (≤2 resets, 3 holds, 4–5 climbs), pulled to the day before an upcoming exam. Review tasks: 20 min, created 3 days ahead, ≤ 6/day, one open per topic, idempotent. Exams ≤ 14 d away give unrated topics a "First review". Deleting a pending review skips it one interval.
+- An exam task with no linked topics covers its whole course. Prerequisites: loop-free, cross-course allowed; study order = prerequisites first, then nearest exam, then weakest; a low rating returns the topic's weak prerequisites.
+- Rating from a review task marks that task done (version bumped). Rating changes review state without bumping the topic's version.
+- Today integration: review suggestions get reason `review`; future-dated reviews are never pulled forward; reviews are not "at risk"; `overview.weak_areas` (top 5) and `overview.focus` (weakest topic before an exam ≤ 21 d).
+
+**Core 4: auto-planning** (`migrations/0006_planner.sql`, `src/domain/planner.ts`, `src/repo/planner.ts`, `web/src/planner.tsx`)
+- `study_windows` (per user, per weekday), `users.auto_plan`, `study_sessions.auto`.
+- `POST /api/plan/auto`: books sessions for open tasks' unscheduled effort into study windows for 14 days. Earliest deadline first, 25–90 min chunks, 10 min breaks, one session per task per day unless a deadline needs more, never before a review's own date, never above `daily_study_minutes` per day (existing sessions count). Replaces only its own untouched sessions (auto = 1, version 1). Reports deadlines it can't meet.
+- Cron: `materializeReviewsAll` + `autoPlanAll` (users with auto_plan on), after calendar sync.
+- UI: "Plan my next 2 weeks" on Today; Settings → Study hours card with the auto re-plan switch.
+- Fixed: web client POSTs to `/api/sync/run` without a JSON body were rejected with 415.
+
+**Tests:** `test/core3.test.ts`, `test/core4.test.ts` (incl. cross-user isolation and daily budget). `npm run check` green. Exercised end-to-end in `wrangler dev` + Playwright (Asia/Jerusalem).
+
+---
+
+## 0b. Core 5 (in progress, same PR #2): the app rates, imports and reminds for you
+
+Order agreed with Shilly: 1 quizzes from notes, 2 semester import, 3 phone reminders, 4 API tests for the new routes.
+
+**Changed 2026-12-10 (Shilly's decision): no Claude inside the app.** The in-app quizzes from notes and the syllabus import were built, then removed before merging: Shilly takes quizzes on Moodle and doesn't want them in the app. Instead each topic has `quiz_url` (migration 0007_quiz_links, http(s) only), shown as "Open quiz ↗" on the topic, on its review task and on the Today focus card; rating stays the manual 1–5. No Anthropic SDK, no API key. (The removed code is in the PR 2 history, commits 191c35c and 87cca59, if it is ever wanted again.)
+
+**5.3 Phone reminders: done** (`migrations/0008_push.sql`, `src/push/webpush.ts`, `src/repo/push.ts`, `web/src/reminders.tsx`, `web/public/sw.js` + manifest + icons, `scripts/vapid-keys.mjs`, `test/core5-push.test.ts`)
+- Settings → Phone reminders: turn on per device, pick the hour (default 08:00), send a test. One message a day: today's sessions (first one's time), due reviews, next exam ≤ 14 days, overdue count; none on an empty day.
+- Web Push implemented with WebCrypto (no npm dependency): RFC 8291 encryption (matches the RFC's Appendix A vector byte for byte), VAPID ES256 JWT (signature verified in tests). Push-service allowlist, device cap 10, dead devices removed.
+- Cron changed to hourly (`17 * * * *`); reminders every hour, the old jobs only at UTC hours 0/6/12/18.
+- Config: `VAPID_PUBLIC_KEY`, `VAPID_SUBJECT` (vars), `VAPID_PRIVATE_KEY` (secret).
+- Verified: 8 tests; browser: card, permission, service worker registered, a push delivered through Chrome DevTools shows the right notification; workerd: `__scheduled` run claimed the day, built the reminder, sent it, FCM answered 410 for the fake token (so it accepted our VAPID + encryption) and the device was removed.
+- **Not verified:** a real phone (Android Chrome, iPhone home-screen app), tapping the notification, Firefox/Safari push services.
+
+**5.4 API tests: done** (`test/core34-api.test.ts`; push routes in `test/core5-push.test.ts`)
+- Every Core 3/4 route through `handleApi`: status codes (201/200/400/404/405/409/428), every topic route refuses another user's topic (404), lists never leak, rating validation, review completion, prerequisite loops/self-links, task-topic linking, study-window validation, auto-plan (no overlaps even with overlapping windows, inside study hours, ≤ daily budget, re-plan replaces instead of adding), `auto_plan` type check.
+- Mutation-checked: weakening two assertions made the tests fail, so they test what they claim.
+
+**5.5 Focus helpers: done** (`src/domain/quotes.ts`, `src/domain/exams.ts`, `src/repo/weekly.ts`, `migrations/0009_weekly_summary.sql`, `test/core6-focus.test.ts`)
+- Daily quote: 20 quotes, each with author and source, checked before adding (no "attributed to"). Same quote all day, cycles through the list. Shown on Today and at the end of the morning reminder.
+- Exam countdown (Today): exam_prep/quiz tasks ≤ 60 days away. Status: ready / on pace (rest is planned) / needs plan (X min a day, fits the daily time) / at risk (more than the daily time) / no estimate. Topics counted per exam: linked topics, else the whole course.
+- Weekly summary: `GET /api/weekly-summary`, a card on Week, and a Sunday notification (own tag, so it doesn't replace the daily one) at the reminder hour, claimed by `users.last_weekly_on`.
+- Shilly asked for these on 2026-12-10 (quotes; "2 and 4" = weekly summary + exam countdown). No AI.
+
+**5.6 Moodle sign-in + course files: built, not yet tried on the real TAU login** (`src/moodle/{http,login,api,sync}.ts`, `src/drive/google.ts`, `src/repo/{moodle-account,drive,course-files}.ts`, `web/src/moodle.tsx`, `migrations/0010_moodle_account.sql`, `test/moodle.test.ts`)
+- 2026-12-10 Shilly decided: no manual course entry; the app keeps her Moodle (TAU) password, encrypted, and signs in itself. Main goal: course materials on her iPad. Each user picks: files in the app (Files page, R2), Google Drive, both, or none.
+- Login: Moodle login page → SAML IdP form (fills the username/password fields) → SAMLResponse auto-post back → session + sesskey. Then Moodle's own AJAX endpoint (works even with the mobile web service off): enrolled courses, timeline deadlines. Files: `course/resources.php` per course → File resources (revision from the pluginfile redirect) and Folders. A file is downloaded again only when its revision changes.
+- Errors are fixed codes: `moodle_login_failed`, `moodle_mfa_required`, `moodle_unexpected_page`, …
+- **Open:** does TAU login ask for a code (MFA)? If yes, auto sign-in can't work. The first real run must be watched with Shilly; this session had no network access to moodle.tau.ac.il (the "Stock_momentum + TAU Moodle" environment has it).
+
+**Before deploying Core 5:** run `npm run db:migrate:remote` (0007–0010), set the three `VAPID_*` values, and note the cron is now hourly.
 
 ## 1. What We're Building
 
@@ -35,7 +92,7 @@
 | `0003_concurrency_integrations.sql` | Versioning + ical_feed integrations | ✅ Working |
 | `0004_sync_lease.sql` | Sync concurrency (lease + cooldown) | ✅ Working |
 
-**NEXT:** `0005_learning.sql` (topics, prerequisites, evidence, spaced_reviews, exam_schedule)
+**Built:** `0005_learning.sql` (Core 3), `0006_planner.sql` (Core 4). See section 0.
 
 ### **Core Repo (Data Access)**
 | File | Purpose | Status |
@@ -50,7 +107,7 @@
 | `src/repo/overview.ts` | Today view, workload, suggestions, course balance | ✅ Working |
 | `src/repo/util.ts` | Version checks, error handling | ✅ Working |
 
-**NEXT:** `src/repo/learning.ts` (topics, mastery, prerequisites, SRS)
+**Built:** `src/repo/topics.ts` (Core 3), `src/repo/planner.ts` (Core 4).
 
 ### **Domain Logic (Pure Functions)**
 | File | Purpose | Status |
@@ -62,7 +119,7 @@
 | `src/domain/planning.ts` | suggestToday() (ordered rules, budget-capped) | ✅ Working |
 | `src/domain/recurrence.ts` | rrule parsing, materialization | ✅ Working |
 
-**NEXT:** `src/domain/learning.ts` (mastery logic, SRS algorithm, prerequisite gates, exam readiness)
+**Built:** `src/domain/mastery.ts` (Core 3), `src/domain/planner.ts` (Core 4).
 
 ### **Sync & Integration**
 | File | Purpose | Status |
@@ -130,7 +187,7 @@
 | `test/worker.test.ts` | Endpoints, error responses, auth (fail-closed), 503 when config missing | ✅ 10 passing |
 | `test/multiuser.test.ts` | Cross-user 404, shared cron respects user_id | ✅ 4 passing |
 
-**Total:** 121 tests passing. Browser conflict test + layout audit also passing.
+**Total:** 141 tests passing (121 foundation + 20 Core 3/4). Browser conflict test + layout audit also passing.
 
 ### **Build & Config**
 | File | Purpose | Status |
@@ -208,14 +265,11 @@
 - ❌ No course structure import (topics are manual).
 - ⚠️  Moodle calendar export URL is a secret bearer token; must be treated as sensitive.
 
-### **Learning Layer (NOT BUILT YET)**
-- ❌ No learning objectives or topics
-- ❌ No mastery tracking (% or levels)
-- ❌ No prerequisites or sequencing
-- ❌ No spaced retrieval schedule (SRS)
-- ❌ No exam readiness forecast
-- ❌ No course risk alerts
-- ❌ No study depth tracking (passive vs active)
+### **Learning Layer (Core 3, built; gaps)**
+- ❌ No exam readiness forecast (coverage %, pace to exam) yet
+- ❌ No quiz/grade evidence: mastery is self-rated only
+- ❌ No bulk topic import (syllabus paste)
+- ❌ No push reminders (needs PWA)
 
 ### **Product Features (Deferred)**
 - ❌ Public sign-up (only single email via Access allowlist)
@@ -223,7 +277,6 @@
 - ❌ File storage (task_files table exists, but R2 integration not done)
 - ❌ Rate limits (all users share free-tier limits)
 - ❌ Key rotation (schema supports key_id, but loader only handles 1 key)
-- ❌ Per-weekday availability (only daily_study_minutes)
 - ❌ Delete versioning (delete is unversioned; can lose concurrent edits)
 
 ---
@@ -250,97 +303,23 @@
 
 ---
 
-## 6. Next Step: Core 3 Learning Layer (Overnight Build)
+## 6. Next Steps
 
-**Scope:** Mastery tracking + SRS + Prerequisites + Exam readiness  
-**Time:** 3–4 hours  
-**Risk:** Low (new tables, no breaking changes to existing features)
-
-### **Build Order**
-
-**Batch 1: Schema + Core API (1 hour)**
-1. Create `0005_learning.sql`:
-   - `learning_topics (id, user_id, course_id, title, mastery_level 0-100, last_reviewed_at, next_review_at)`
-   - `prerequisites (topic_id → required_topic_id, required_mastery_level)`
-   - `evidence (topic_id, type: quiz|assignment|practice, score, timestamp)`
-   - `spaced_reviews (topic_id, next_review_at, interval_days)`
-   - `exam_schedule (course_id, exam_at, coverage_target%)`
-
-2. Add API endpoints:
-   - `POST /api/topics` — create topic
-   - `PATCH /api/topics/:id` — log mastery/score
-   - `GET /api/learning/status` — mastery per course + weak areas
-   - `GET /api/learning/exam-readiness` — coverage %, pace, days to exam
-
-3. Create `src/repo/learning.ts`:
-   - `createTopic()`, `updateTopic()`, `listTopics()`
-   - `logEvidence()` (quiz score, assignment completion)
-   - `calculateMastery()` (avg of recent evidence)
-   - `checkPrerequisite()` (topic A blocks B?)
-   - `suggestReviewDate()` (SRS: simple 4-tier: 1d, 3d, 7d, 14d)
-
-**Batch 2: Planning Logic (1 hour)**
-4. Update `src/domain/planning.ts`:
-   - `suggestToday()` now prioritizes: weak areas blocking deadlines → SRS due → new material
-   - New reason: 'weak_area', 'spaced_review'
-
-5. Create exam readiness calculation:
-   - `examReadiness(topics, now, examDate, targetCoverage)` → {coverage%, pace_min_per_day, days_left, feasible}
-
-**Batch 3: UI + Tests (1–2 hours)**
-6. Add UI cards:
-   - Mastery dashboard (topics, %, last reviewed, next review)
-   - Weak areas panel (sorted by deadline × mastery gap)
-   - Exam readiness card (coverage, pace forecast, feasible Y/N)
-
-7. Write tests:
-   - 10 tests: topic CRUD, evidence logging, mastery calculation
-   - 5 tests: prerequisite gates (can't start B until A is 85%+)
-   - 5 tests: SRS schedule (revisit timing)
-   - 5 tests: exam readiness (coverage %, pace)
-
-### **What Won't Be Done (Tomorrow or Later)**
-- ❌ Moodle quiz auto-infer (quiz results not in calendar export; needs API)
-- ❌ Study depth (passive vs active session type)
-- ❌ Course risk alerts (cross-course comparison logic)
-- ❌ Performance trends (history charting)
-- ❌ Bulk topic import (UI batch paste)
-
----
+1. Shilly uses it on one real course: Settings → Study hours, add topics, add the exam task, press "Plan my next 2 weeks", rate reviews from Today.
+2. Moodle calendar probe on real TAU data (deadlines arrive by themselves; biggest effort reducer left).
+3. Exam readiness card (coverage of exam topics, minutes/day needed), using `topics` + exam tasks.
+4. PWA + push reminders; bulk topic import; learn estimates from actual minutes.
+5. Deferred as before: files (R2), visual design (show options first), public sign-up, account deletion.
 
 ## 7. Git & Deployment
 
-**Current branch:** `claude/academic-os-foundation-c7qjvh`  
-**Unpushed commits:** 3
-- `bb5e3a2` Per-user workspaces, Today view, recovery, export
-- `d88730e` Explicit legacy ownership, optimistic concurrency, per-user integrations
-- `3aec77d` Calendar-feed hardening, auth boundary fixes, conflict recovery
-
-**Next:** After learning layer is built + tested:
-1. `git add academic-os/`
-2. `git commit -m "Academic OS: learning layer (mastery, SRS, prerequisites, exam readiness)"`
-3. **DO NOT PUSH** until user says "push" (follow instruction from CLAUDE.md)
-
-**Deploy:** When ready, `npm run deploy` from academic-os/ folder. Requires:
-- Cloudflare account + D1 database created
-- `INTEGRATION_KEY` (base64 32 bytes) → `npx wrangler secret put`
-- `ICAL_ALLOWED_HOSTS` → worker var
-- `LEGACY_OWNER_EMAIL` → worker var
-- Cloudflare Access configured (AUD, team domain, email allowlist)
-
----
+- Foundation: `claude/academic-os-foundation-c7qjvh`. Core 3 + 4: PR #2 from `claude/project-thread-4me4ws` into it (base merged in, conflicts resolved).
+- Push only when Shilly says so.
+- Deploy needs, in addition to the foundation's settings, nothing new: migrations 0005/0006 run with `npm run db:migrate:remote`.
 
 ## 8. Resume Checklist (Next Session)
 
-- [ ] Read this HANDOFF.md
-- [ ] `cd /home/user/Stock_momentum/academic-os`
-- [ ] `npm run check` (typecheck, tests, build, deploy dry-run)
-- [ ] Review branch state: `git log --oneline -5`
-- [ ] Start building Core 3 learning layer per section 6
-- [ ] After build: run tests, verify no breaking changes to existing features
-- [ ] Commit: `git commit -m "Academic OS: learning layer (mastery, SRS, prerequisites, exam readiness)"`
-- [ ] **Wait for user "push" confirmation before pushing**
-
----
-
-**End of Handoff. Ready for learning layer build.**
+- [ ] Read this HANDOFF.md (section 0 first)
+- [ ] `cd academic-os && npm ci && npm run check`
+- [ ] Check PR #2 state
+- [ ] Ask Shilly what real use showed, then pick from section 6

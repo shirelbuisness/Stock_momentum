@@ -49,6 +49,7 @@ export interface NewTask extends TaskInput {
   source?: Task['source'];
   recurrence_rule_id?: string | null;
   occurrence_date?: string | null;
+  review_topic_id?: string | null;
 }
 
 export function buildTask(input: NewTask, now: string, id = newId()): Task {
@@ -69,6 +70,7 @@ export function buildTask(input: NewTask, now: string, id = newId()): Task {
     notes: input.notes ?? null,
     recurrence_rule_id: input.recurrence_rule_id ?? null,
     occurrence_date: input.occurrence_date ?? null,
+    review_topic_id: input.review_topic_id ?? null,
     created_at: now,
     updated_at: now,
     version: 1,
@@ -76,15 +78,15 @@ export function buildTask(input: NewTask, now: string, id = newId()): Task {
 }
 
 const INSERT_SQL = `INSERT INTO tasks (id, user_id, title, description, course_id, source, type, estimated_minutes,
-  due_at, priority, status, completed_at, url, notes, recurrence_rule_id, occurrence_date, created_at, updated_at)
-  VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`;
+  due_at, priority, status, completed_at, url, notes, recurrence_rule_id, occurrence_date, review_topic_id, created_at, updated_at)
+  VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`;
 
 export function insertTaskStatement(db: Db, userId: string, t: Task, orIgnore = false) {
   const sql = orIgnore ? INSERT_SQL.replace('INSERT INTO', 'INSERT OR IGNORE INTO') : INSERT_SQL;
   return db.prepare(sql).bind(
     t.id, userId, t.title, t.description, t.course_id, t.source, t.type, t.estimated_minutes, t.due_at,
     t.priority, t.status, t.completed_at, t.url, t.notes, t.recurrence_rule_id, t.occurrence_date,
-    t.created_at, t.updated_at,
+    t.review_topic_id, t.created_at, t.updated_at,
   );
 }
 
@@ -137,8 +139,19 @@ export async function updateTask(db: Db, userId: string, id: string, patch: Task
 export async function deleteTask(db: Db, userId: string, id: string): Promise<void> {
   // External links are intentionally kept: they act as a tombstone so a later sync
   // does not resurrect an imported item the user deleted.
-  const r = await db.prepare('DELETE FROM tasks WHERE id = ? AND user_id = ?').bind(id, userId).run();
-  if (!r.meta.changes) throw new NotFoundError('task', id);
+  const t = await getTask(db, userId, id);
+  const stmts = [];
+  if (t.review_topic_id && t.occurrence_date && (t.status === 'todo' || t.status === 'in_progress')) {
+    // Deleting a pending review means "skip this one": move the topic's next review one
+    // interval past this review's date, so the next pass does not re-create it tomorrow.
+    stmts.push(db.prepare(
+      `UPDATE topics SET next_review_on = date(?, '+' || COALESCE(review_interval_days, 1) || ' days')
+       WHERE id = ? AND user_id = ? AND next_review_on IS NOT NULL AND next_review_on <= ?`,
+    ).bind(t.occurrence_date, t.review_topic_id, userId, t.occurrence_date));
+  }
+  stmts.push(db.prepare('DELETE FROM tasks WHERE id = ? AND user_id = ?').bind(id, userId));
+  const results = await db.batch(stmts);
+  if (!results[results.length - 1]!.meta.changes) throw new NotFoundError('task', id);
 }
 
 export interface TaskFilter {

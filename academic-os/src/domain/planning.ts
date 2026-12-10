@@ -14,6 +14,8 @@ export interface PlanTask {
   due_local: string | null;  // local date of due_at
   remaining: number | null;  // minutes; null = no estimate
   unscheduled: number | null;
+  /** Spaced-review task for a topic (Core 3); labelled 'review' instead of 'deadline'. */
+  review?: boolean;
 }
 
 export interface Suggestion {
@@ -25,7 +27,7 @@ export interface Suggestion {
   /** Minutes per day needed to finish the unplanned part by the deadline (null if undated). */
   per_day: number | null;
   days_left: number | null;
-  reason: 'overdue' | 'deadline' | 'priority' | 'no_deadline';
+  reason: 'overdue' | 'deadline' | 'priority' | 'no_deadline' | 'review';
 }
 
 export interface SuggestOptions {
@@ -102,7 +104,7 @@ export function suggestToday(tasks: PlanTask[], now: string, todayLocal: string,
     items.push({
       task_id: t.id, title: t.title, course_id: t.course_id, minutes,
       per_day: c.need, days_left: c.days,
-      reason: c.group === 0 ? 'overdue' : c.group === 1 ? 'deadline' : t.priority === 1 ? 'priority' : 'no_deadline',
+      reason: c.group === 0 ? 'overdue' : t.review ? 'review' : c.group === 1 ? 'deadline' : t.priority === 1 ? 'priority' : 'no_deadline',
     });
   }
   return { items, allocated: Math.max(0, Math.floor(opts.budgetMinutes)) - left };
