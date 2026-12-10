@@ -1,3 +1,4 @@
+import { MoodleCard } from './moodle';
 import { RemindersCard } from './reminders';
 import { useEffect, useState } from 'preact/hooks';
 import { TASK_TYPES, type RecurrenceRule, type SyncRun, type TaskType } from '../../src/domain/types';
@@ -161,6 +162,7 @@ export function SettingsView({ ctx }: { ctx: AppCtx }) {
         </form>
         <p class="muted small">“Suggested focus today” never adds up to more than this, minus what is already planned for today.</p>
       </section>
+      <MoodleCard ctx={ctx} />
       <StudyHoursCard ctx={ctx} />
       <RemindersCard ctx={ctx} />
       <section class="card">
@@ -172,7 +174,7 @@ export function SettingsView({ ctx }: { ctx: AppCtx }) {
         </div>
       </section>
       <section class="card">
-        <h3>Calendar connections (optional)</h3>
+        <h3>Calendar link (optional, instead of Moodle sign-in)</h3>
         <p class="muted small">Connect a calendar feed (for example a learning platform's calendar export) to import deadlines. Your feed link is stored encrypted and is never shown again. Tasks you edit keep your changes.</p>
         {!ctx.me.integrations_available && <p class="note">Not available: the server has no integration key configured.</p>}
         {integrations && integrations.map((i) => (

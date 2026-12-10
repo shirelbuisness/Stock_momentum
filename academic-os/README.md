@@ -2,7 +2,7 @@
 
 A personal academic planning system: courses, tasks, scheduled study sessions, recurring study, workload and deadlines. It is built so that Moodle data can flow in later without changing the manual planning system.
 
-> **Moodle is not connected.** Access with a real account has not been proven yet. See [docs/moodle-feasibility.md](docs/moodle-feasibility.md).
+> **Moodle sign-in is built but not yet tried against the real university login.** It is tested against a fake Moodle + login page. See [docs/moodle-feasibility.md](docs/moodle-feasibility.md) and "Moodle sign-in" below.
 
 ## Status
 
@@ -21,7 +21,8 @@ A personal academic planning system: courses, tasks, scheduled study sessions, r
 | Quiz links: each topic can hold a link to its quiz (e.g. on Moodle); reviews and the focus card show an “Open quiz” button next to the 1–5 rating. The app does not write or run quizzes | Working; API tests (http(s) only) and a browser run |
 | Core 5: phone reminders (Web Push, one message a day at your hour: today's sessions, due reviews, next exam, overdue) | Working; payload encryption matches the RFC 8291 test vector, VAPID signature verified, API/cron tests; in the browser the service worker shows the notification; in the Workers runtime the cron built, encrypted and sent a reminder that FCM accepted (410 for the test token). **Not yet tried on a real phone** |
 | Focus helpers: a daily quote (20 real, sourced quotes on order, focus and saying no) on Today and in the morning reminder; an exam countdown on Today (days left, prep done, whether the rest is planned or how much a day is missing, weak topics per exam); a weekly summary on the Week page and as a Sunday notification | Working; unit + API + cron tests, checked in the browser on desktop and iPhone size |
-| Public sign-up, file storage, offline/PWA, visual design | Not started (see "Before going public") |
+| Moodle sign-in: each user saves their Moodle username/password once (sealed); every 3 hours the app signs in (Moodle form or university SSO via SAML), imports every enrolled course and the timeline deadlines, and copies course files (File resources and Folders) to the in-app Files page and/or the user's Google Drive (`drive.file` scope, folder per course) | Tested against a fake Moodle + identity provider and fake Drive; UI checked in the local Workers runtime with sample data. **Not tried against a real Moodle or a real Google account.** Fails plainly if the login asks for a code (MFA) |
+| Public sign-up, offline/PWA, visual design | Not started (see "Before going public") |
 
 ## Architecture
 
@@ -110,3 +111,12 @@ Files: the server has no file storage yet. Tasks hold links. Exports are plain d
 5. **Migrations are not atomic across files.** A migration file is one or more statements; D1 batches are transactional, but applying a file that fails part-way can leave the schema partly changed. Recovery: check `d1_migrations` and the schema (`wrangler d1 execute … --command ".schema"`), finish or undo the partial change by hand, then re-apply. Keep each new migration to one logical change and additive where possible.
 6. **Availability** is a single daily number. Per-weekday or per-date availability needs its own table and UI.
 7. **Backups**: D1 Time Travel plus the JSON export. Add a scheduled off-platform export before real data matters.
+
+## Moodle sign-in (security notes)
+
+- **What is stored:** the Moodle site, username and the password sealed with AES-256-GCM under `INTEGRATION_KEY`, bound to the owner and row (a copied ciphertext does not open). The API never returns it; nothing logs it. "Disconnect" deletes it.
+- **Where it goes:** only to the hosts in `MOODLE_ALLOWED_HOSTS` (the Moodle site and its login host). Every redirect hop is checked against that list; anything else is refused before the request is made.
+- **Often this is the user's whole university account** (mail, grades, registration), not only Moodle. Settings says so next to the password field.
+- **Login with a code (MFA) cannot be automated.** The sync stops with `moodle_mfa_required`; the calendar link remains as a fallback.
+- **Files:** at most 25 MB each, 15 per run (the rest follow next run). Served only as attachments (`application/octet-stream`, `nosniff`), never rendered on the app's origin. Google Drive uses the `drive.file` scope: the app sees only what it created. The refresh token is sealed like the password; the consent `state` is random, single-use, bound to the user and expires in 10 minutes.
+- **Deploy:** run migration 0010, `wrangler r2 bucket create academic-os-files`, set `MOODLE_ALLOWED_HOSTS` (e.g. `moodle.tau.ac.il,nidp.tau.ac.il`) and optionally `MOODLE_DEFAULT_SITE`. For Drive: create an OAuth client (Web application) in Google Cloud with the Drive API on, redirect URI `https://<your app>/api/drive/callback`, then set `GOOGLE_CLIENT_ID` and `wrangler secret put GOOGLE_CLIENT_SECRET`. A sync makes many requests (one per file resource); the Workers Paid plan's request limit is assumed.

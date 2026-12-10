@@ -5,6 +5,10 @@ import { exportCalendar, exportWorkspace } from '../repo/export';
 import { isLegacyOwner, claimLegacyRows, legacyStatus } from '../repo/ownership';
 import { getOverview } from '../repo/overview';
 import { weeklySummary } from '../repo/weekly';
+import { downloadCourseFile, listCourseFiles } from '../repo/course-files';
+import { disconnectDrive, driveStatus, finishDrive, startDrive } from '../repo/drive';
+import { connectAccount, disconnectAccount, getAccount, getAccountRow, parseAccountInput, updateAccount } from '../repo/moodle-account';
+import { syncMoodleAccount, type MoodleConfig } from '../moodle/sync';
 import { createRule, deleteRule, listRules, materializeAll, parseRuleInput, updateRule } from '../repo/recurrences';
 import {
   createSession, deleteSession, listSessions, parseSessionInput, parseSplitInput, splitTask, updateSession,
@@ -41,6 +45,8 @@ export interface ApiContext {
   fetchFn?: typeof fetch;
   /** Web Push (VAPID keys); null when not configured. */
   push?: PushConfig | null;
+  /** Moodle sign-in, file storage and Google Drive; null when not configured. */
+  moodle?: MoodleConfig | null;
 }
 
 type Handler = (ctx: ApiContext, req: Request, params: Record<string, string>, url: URL) => Promise<unknown>;
@@ -82,6 +88,43 @@ route('GET', '/api/weekly-summary', async (c) => {
   await materializeReviews(c.db, uid(c), tz(c), c.now());
   return weeklySummary(c.db, c.user, c.now());
 });
+
+// ---- Moodle account, course files, Google Drive ----
+const moodleHosts = (c: ApiContext) => c.moodle?.allowedHosts ?? [];
+const driveRedirect = (u: URL) => `${u.origin}/api/drive/callback`;
+route('GET', '/api/moodle', async (c) => ({
+  available: moodleHosts(c).length > 0 && !!c.ring,
+  default_site: c.moodle?.defaultSite ?? null,
+  files_available: !!c.moodle?.files,
+  account: await getAccount(c.db, uid(c)),
+  drive: await driveStatus(c.db, uid(c), c.moodle?.google ?? null),
+}));
+route('POST', '/api/moodle', async (c, r) => connectAccount(c.db, c.ring, uid(c), parseAccountInput(await body(r), false, moodleHosts(c)), c.now()));
+route('PATCH', '/api/moodle', async (c, r) => {
+  const b = await body(r);
+  return updateAccount(c.db, c.ring, uid(c), parseAccountInput(b, true, moodleHosts(c)), requireVersion(b), c.now());
+});
+route('DELETE', '/api/moodle', async (c) => { await disconnectAccount(c.db, uid(c)); return { ok: true }; });
+route('POST', '/api/moodle/sync', async (c) => {
+  const row = await getAccountRow(c.db, uid(c));
+  if (!row) throw new NotFoundError('moodle account', 'me');
+  if (!c.moodle) throw new HttpError(503, 'moodle_not_configured', 'Moodle sign-in is not set up on this server');
+  return syncMoodleAccount(c.db, c.ring, row, new Date(c.now()), c.moodle, { manual: true });
+});
+route('GET', '/api/files', async (c) => listCourseFiles(c.db, uid(c)));
+route('GET', '/api/files/:id/download', async (c, _r, p) => downloadCourseFile(c.db, c.moodle?.files ?? null, uid(c), p.id!, c.now()));
+route('POST', '/api/drive/connect', async (c, _r, _p, u) => startDrive(c.db, c.moodle?.google ?? null, c.ring, uid(c), driveRedirect(u), c.now()));
+route('GET', '/api/drive/callback', async (c, _r, _p, u) => {
+  let ok = 'ok';
+  if (u.searchParams.get('error')) ok = 'cancelled';
+  else {
+    try {
+      await finishDrive(c.db, c.moodle?.google ?? null, c.ring, uid(c), u.searchParams.get('state'), u.searchParams.get('code'), driveRedirect(u), c.now());
+    } catch { ok = 'failed'; }
+  }
+  return new Response(null, { status: 303, headers: { location: `/#/settings?drive=${ok}` } });
+});
+route('DELETE', '/api/drive', async (c) => { await disconnectDrive(c.db, uid(c)); return { ok: true }; });
 
 route('GET', '/api/courses', (c, _r, _p, u) => listCourses(c.db, uid(c), u.searchParams.get('archived') === '1'));
 route('POST', '/api/courses', async (c, r) => createCourse(c.db, uid(c), parseCourseInput(await body(r), false), c.now()));
@@ -228,7 +271,7 @@ export async function handleApi(ctx: ApiContext, req: Request): Promise<Response
     try {
       const out = await h(ctx, req, m.groups ?? {}, url);
       if (out instanceof Response) return out;
-      const created = req.method === 'POST' && !/\/(sync\/run|claim|plan\/auto|push\/unsubscribe|push\/test)$/.test(url.pathname);
+      const created = req.method === 'POST' && !/\/(sync\/run|claim|plan\/auto|push\/unsubscribe|push\/test|moodle\/sync|drive\/connect)$/.test(url.pathname);
       return json(out, created ? 201 : 200);
     } catch (e) {
       if (e instanceof ValidationError) return json({ error: e.message, field: e.field }, 400);

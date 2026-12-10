@@ -114,7 +114,8 @@ function cleanUrl(u: string | null): string | null {
 export async function applySnapshot(db: Db, userId: string, snap: SourceSnapshot, now: string): Promise<SyncResult> {
   const result: SyncResult = { seen: 0, created: 0, updated: 0, missing: 0, conflicts: 0 };
   const uniqueCourses = new Map<string, ExternalCourse>();
-  for (const it of snap.items) if (it.course) uniqueCourses.set(it.course.externalId, it.course);
+  for (const c of snap.courses ?? []) uniqueCourses.set(c.externalId, c);
+  for (const it of snap.items) if (it.course && !uniqueCourses.has(it.course.externalId)) uniqueCourses.set(it.course.externalId, it.course);
   const courseIds = await syncCourses(db, userId, snap.source, [...uniqueCourses.values()], now);
 
   const links = await loadLinks(db, userId, snap.source, 'task');

@@ -48,6 +48,19 @@ export interface Overview {
   quote: Quote;
 }
 export type { ExamCountdown, Quote, WeeklySummary };
+// Mirrors of server types (kept here so the web build does not type-check server-only modules).
+export type FilesTo = 'app' | 'drive' | 'both' | 'none';
+export interface MoodleAccountView {
+  id: string; site_url: string; username: string; files_to: FilesTo; enabled: 0 | 1; last_synced_at: string | null;
+  last_status: 'ok' | 'error' | null; last_error: string | null; version: number; created_at: string; updated_at: string;
+}
+export interface DriveStatus { available: boolean; connected: boolean; connected_at: string | null; last_error: string | null }
+export interface MoodleSyncResult { ok: boolean; error?: string; files?: { downloaded: number; pending: number } }
+export interface CourseFile {
+  id: string; course_id: string | null; course_name: string | null; name: string; folder: string | null; size: number | null;
+  mime: string | null; status: 'pending' | 'ready' | 'too_large' | 'error'; in_app: boolean; in_drive: boolean; is_new: boolean; updated_at: string;
+}
+export interface MoodleState { available: boolean; default_site: string | null; files_available: boolean; account: MoodleAccountView | null; drive: DriveStatus }
 export interface TopicSummary extends Topic {
   mastery: number | null; ratings: number; last_rating: number | null; last_rated_at: string | null; stale: boolean;
   course_name: string | null; exam_on: string | null; exam_title: string | null; review_due: boolean; prerequisites: string[];
@@ -103,6 +116,14 @@ export const api = {
     req<Me>('PATCH', '/api/me', { ...b, version }),
   overview: () => req<Overview>('GET', '/api/overview'),
   weeklySummary: () => req<WeeklySummary>('GET', '/api/weekly-summary'),
+  moodle: () => req<MoodleState>('GET', '/api/moodle'),
+  connectMoodle: (b: { site_url: string; username: string; password: string; files_to: FilesTo }) => req<MoodleAccountView>('POST', '/api/moodle', b),
+  updateMoodle: (version: number, b: { files_to?: FilesTo; enabled?: boolean; username?: string; password?: string }) => req<MoodleAccountView>('PATCH', '/api/moodle', { ...b, version }),
+  disconnectMoodle: () => req<{ ok: true }>('DELETE', '/api/moodle'),
+  syncMoodle: () => req<MoodleSyncResult>('POST', '/api/moodle/sync', {}),
+  files: () => req<CourseFile[]>('GET', '/api/files'),
+  connectDrive: () => req<{ url: string }>('POST', '/api/drive/connect', {}),
+  disconnectDrive: () => req<{ ok: true }>('DELETE', '/api/drive'),
   courses: () => req<Course[]>('GET', '/api/courses'),
   createCourse: (b: Partial<Course>) => req<Course>('POST', '/api/courses', b),
   updateCourse: (id: string, version: number, b: Partial<Course>) => req<Course>('PATCH', `/api/courses/${id}`, { ...b, version }),

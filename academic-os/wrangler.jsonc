@@ -19,6 +19,8 @@
       "migrations_dir": "migrations"
     }
   ],
+  // Course files from Moodle (in-app downloads). Create once: wrangler r2 bucket create academic-os-files
+  "r2_buckets": [{ "binding": "FILES", "bucket_name": "academic-os-files" }],
   // Hourly: phone reminders at each user's chosen hour. Every 6th hour (UTC 0/6/12/18) also rolls
   // recurring occurrences forward, syncs integrations, creates reviews and re-plans.
   "triggers": { "crons": ["17 * * * *"] },
@@ -31,5 +33,8 @@
     //   LEGACY_OWNER_EMAIL: optional, the one identity that may claim pre-multi-user rows.
     //   ICAL_ALLOWED_HOSTS: exact calendar host names users may connect (e.g. "calendar.example.edu"). Unset = no feeds.
     //   VAPID_PUBLIC_KEY, VAPID_SUBJECT (vars) + wrangler secret put VAPID_PRIVATE_KEY   (phone reminders; node scripts/vapid-keys.mjs)
+    //   MOODLE_ALLOWED_HOSTS: the Moodle site and its login hosts, e.g. "moodle.tau.ac.il,nidp.tau.ac.il". Unset = Moodle sign-in off.
+    //   MOODLE_DEFAULT_SITE: optional, pre-filled in Settings, e.g. "https://moodle.tau.ac.il/2026/".
+    //   GOOGLE_CLIENT_ID (var) + wrangler secret put GOOGLE_CLIENT_SECRET   (optional: files to Google Drive)
   }
 }

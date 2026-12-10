@@ -147,3 +147,11 @@ ul.topics.card { padding: 4px 12px; }
 /* Weekly summary */
 .weekly-cols { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 16px; }
 .weekly-cols p { margin: 0 0 6px; }
+/* Moodle + files */
+.stack-form { display: grid; gap: 10px; max-width: 520px; }
+.stack-form p { margin: 0; }
+.ok { color: #2e8b57; }
+.file-list li { display: flex; gap: 8px; padding: 8px 0; border-top: 1px solid var(--line); }
+.file-list li:first-child { border-top: 0; }
+.file-list a { font-weight: 550; word-break: break-word; }
+.badge.new-badge { border-color: var(--accent); color: var(--accent); }

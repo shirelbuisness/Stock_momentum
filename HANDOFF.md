@@ -1,6 +1,6 @@
 # Academic OS Handoff — Next Session
 
-**Status:** Foundation + Core 3 (learning layer) + Core 4 (auto-planning) + Core 5 (quiz links, phone reminders, API tests) + focus helpers (daily quote, exam countdown, weekly summary) built. 165 tests passing.  
+**Status:** Foundation + Core 3 (learning layer) + Core 4 (auto-planning) + Core 5 (quiz links, phone reminders, API tests) + focus helpers (daily quote, exam countdown, weekly summary) + Moodle sign-in with course files (app and/or Google Drive) built. 174 tests passing.  
 **Branch:** foundation on `claude/academic-os-foundation-c7qjvh`; Core 3 + 4 in PR #2 from `claude/project-thread-4me4ws`  
 **Date:** 2026-12-09  
 **Next:** Shilly tries it on one real course; then the Moodle probe on real TAU data (see section 6)
@@ -56,7 +56,13 @@ Order agreed with Shilly: 1 quizzes from notes, 2 semester import, 3 phone remin
 - Weekly summary: `GET /api/weekly-summary`, a card on Week, and a Sunday notification (own tag, so it doesn't replace the daily one) at the reminder hour, claimed by `users.last_weekly_on`.
 - Shilly asked for these on 2026-12-10 (quotes; "2 and 4" = weekly summary + exam countdown). No AI.
 
-**Before deploying Core 5:** run `npm run db:migrate:remote` (0007–0009), set the three `VAPID_*` values, and note the cron is now hourly.
+**5.6 Moodle sign-in + course files: built, not yet tried on the real TAU login** (`src/moodle/{http,login,api,sync}.ts`, `src/drive/google.ts`, `src/repo/{moodle-account,drive,course-files}.ts`, `web/src/moodle.tsx`, `migrations/0010_moodle_account.sql`, `test/moodle.test.ts`)
+- 2026-12-10 Shilly decided: no manual course entry; the app keeps her Moodle (TAU) password, encrypted, and signs in itself. Main goal: course materials on her iPad. Each user picks: files in the app (Files page, R2), Google Drive, both, or none.
+- Login: Moodle login page → SAML IdP form (fills the username/password fields) → SAMLResponse auto-post back → session + sesskey. Then Moodle's own AJAX endpoint (works even with the mobile web service off): enrolled courses, timeline deadlines. Files: `course/resources.php` per course → File resources (revision from the pluginfile redirect) and Folders. A file is downloaded again only when its revision changes.
+- Errors are fixed codes: `moodle_login_failed`, `moodle_mfa_required`, `moodle_unexpected_page`, …
+- **Open:** does TAU login ask for a code (MFA)? If yes, auto sign-in can't work. The first real run must be watched with Shilly; this session had no network access to moodle.tau.ac.il (the "Stock_momentum + TAU Moodle" environment has it).
+
+**Before deploying Core 5:** run `npm run db:migrate:remote` (0007–0010), set the three `VAPID_*` values, and note the cron is now hourly.
 
 ## 1. What We're Building
 
