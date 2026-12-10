@@ -1,3 +1,6 @@
+import type { ExamCountdown } from '../../src/domain/exams';
+import type { Quote } from '../../src/domain/quotes';
+import type { WeeklySummary } from '../../src/repo/weekly';
 import type { StudyWindow, Topic, TopicRating } from '../../src/domain/types';
 import type { Course, RecurrenceRule, StudySession, SyncRun, Task, TaskFile } from '../../src/domain/types';
 
@@ -41,7 +44,10 @@ export interface Overview {
   last_sync: SyncRun | null;
   weak_areas: WeakArea[];
   focus: WeakArea | null;
+  exams: ExamCountdown[];
+  quote: Quote;
 }
+export type { ExamCountdown, Quote, WeeklySummary };
 export interface TopicSummary extends Topic {
   mastery: number | null; ratings: number; last_rating: number | null; last_rated_at: string | null; stale: boolean;
   course_name: string | null; exam_on: string | null; exam_title: string | null; review_due: boolean; prerequisites: string[];
@@ -96,6 +102,7 @@ export const api = {
   updateMe: (version: number, b: Partial<Pick<Me, 'timezone' | 'week_start' | 'daily_study_minutes' | 'auto_plan' | 'reminder_hour'>>) =>
     req<Me>('PATCH', '/api/me', { ...b, version }),
   overview: () => req<Overview>('GET', '/api/overview'),
+  weeklySummary: () => req<WeeklySummary>('GET', '/api/weekly-summary'),
   courses: () => req<Course[]>('GET', '/api/courses'),
   createCourse: (b: Partial<Course>) => req<Course>('POST', '/api/courses', b),
   updateCourse: (id: string, version: number, b: Partial<Course>) => req<Course>('PATCH', `/api/courses/${id}`, { ...b, version }),

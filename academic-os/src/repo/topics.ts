@@ -114,6 +114,7 @@ export interface TopicSummary extends Topic, MasteryStats {
   course_name: string | null;
   exam_on: string | null;          // local date of the nearest upcoming exam covering this topic
   exam_title: string | null;
+  exam_id: string | null;          // the task id of that exam
   review_due: boolean;             // next review is today or earlier
   prerequisites: string[];         // topic ids this topic requires
 }
@@ -158,11 +159,12 @@ async function loadAll(db: Db, userId: string, tz: string, now: string) {
       ...masteryOf(ratingsBy.get(t.id) ?? [], now),
       exam_on: exam ? localDate(exam.due_at, tz) : null,
       exam_title: exam?.title ?? null,
+      exam_id: exam?.id ?? null,
       review_due: t.active === 1 && t.next_review_on !== null && t.next_review_on <= today,
       prerequisites: (prereqBy.get(t.id) ?? []).map((e) => e.requires_id),
     };
   });
-  return { summaries, edges: edges.results.map((e) => [e.topic_id, e.requires_id] as [string, string]), today };
+  return { summaries, edges: edges.results.map((e) => [e.topic_id, e.requires_id] as [string, string]), today, exams: exams.results, linkedTopics };
 }
 
 export async function listTopics(db: Db, userId: string, tz: string, now: string, f: { course_id?: string; all?: boolean } = {}) {
@@ -177,6 +179,25 @@ export async function getTopicSummary(db: Db, userId: string, id: string, tz: st
 }
 
 const isWeak = (t: Pick<TopicSummary, 'mastery'>) => t.mastery === null || t.mastery < WEAK_BELOW;
+
+/**
+ * Per upcoming exam: how many active topics it covers and how many are weak. An exam with linked
+ * topics covers those; one with none covers its whole course (as in examFor, but every exam counts
+ * its topics, not only the nearest exam of each topic).
+ */
+export async function examCoverage(db: Db, userId: string, tz: string, now: string) {
+  const { summaries, exams, linkedTopics } = await loadAll(db, userId, tz, now);
+  const active = summaries.filter((t) => t.active);
+  const out = new Map<string, { topics: number; weak: number }>();
+  for (const e of exams) {
+    const links = linkedTopics.get(e.id);
+    const covered = links
+      ? active.filter((t) => links.some((l) => l.topic_id === t.id))
+      : active.filter((t) => t.course_id !== null && t.course_id === e.course_id);
+    out.set(e.id, { topics: covered.length, weak: covered.filter(isWeak).length });
+  }
+  return out;
+}
 const brief = (t: TopicSummary) => ({ id: t.id, name: t.name, course_name: t.course_name, mastery: t.mastery });
 
 export interface WeakArea {

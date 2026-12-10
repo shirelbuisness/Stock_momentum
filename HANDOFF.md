@@ -1,6 +1,6 @@
 # Academic OS Handoff — Next Session
 
-**Status:** Foundation + Core 3 (learning layer) + Core 4 (auto-planning) + Core 5 (quiz links, phone reminders, API tests) built. 158 tests passing.  
+**Status:** Foundation + Core 3 (learning layer) + Core 4 (auto-planning) + Core 5 (quiz links, phone reminders, API tests) + focus helpers (daily quote, exam countdown, weekly summary) built. 165 tests passing.  
 **Branch:** foundation on `claude/academic-os-foundation-c7qjvh`; Core 3 + 4 in PR #2 from `claude/project-thread-4me4ws`  
 **Date:** 2026-12-09  
 **Next:** Shilly tries it on one real course; then the Moodle probe on real TAU data (see section 6)
@@ -50,7 +50,13 @@ Order agreed with Shilly: 1 quizzes from notes, 2 semester import, 3 phone remin
 - Every Core 3/4 route through `handleApi`: status codes (201/200/400/404/405/409/428), every topic route refuses another user's topic (404), lists never leak, rating validation, review completion, prerequisite loops/self-links, task-topic linking, study-window validation, auto-plan (no overlaps even with overlapping windows, inside study hours, ≤ daily budget, re-plan replaces instead of adding), `auto_plan` type check.
 - Mutation-checked: weakening two assertions made the tests fail, so they test what they claim.
 
-**Before deploying Core 5:** run `npm run db:migrate:remote` (0007–0008), set the three `VAPID_*` values, and note the cron is now hourly.
+**5.5 Focus helpers: done** (`src/domain/quotes.ts`, `src/domain/exams.ts`, `src/repo/weekly.ts`, `migrations/0009_weekly_summary.sql`, `test/core6-focus.test.ts`)
+- Daily quote: 20 quotes, each with author and source, checked before adding (no "attributed to"). Same quote all day, cycles through the list. Shown on Today and at the end of the morning reminder.
+- Exam countdown (Today): exam_prep/quiz tasks ≤ 60 days away. Status: ready / on pace (rest is planned) / needs plan (X min a day, fits the daily time) / at risk (more than the daily time) / no estimate. Topics counted per exam: linked topics, else the whole course.
+- Weekly summary: `GET /api/weekly-summary`, a card on Week, and a Sunday notification (own tag, so it doesn't replace the daily one) at the reminder hour, claimed by `users.last_weekly_on`.
+- Shilly asked for these on 2026-12-10 (quotes; "2 and 4" = weekly summary + exam countdown). No AI.
+
+**Before deploying Core 5:** run `npm run db:migrate:remote` (0007–0009), set the three `VAPID_*` values, and note the cron is now hourly.
 
 ## 1. What We're Building
 

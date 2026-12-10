@@ -20,6 +20,7 @@ A personal academic planning system: courses, tasks, scheduled study sessions, r
 | Core 4: weekly study hours, auto-planner within the daily budget (button or 6-hourly cron), focus topic on Today | Working; unit + repository tests, API checked by hand end-to-end in the local Workers runtime |
 | Quiz links: each topic can hold a link to its quiz (e.g. on Moodle); reviews and the focus card show an “Open quiz” button next to the 1–5 rating. The app does not write or run quizzes | Working; API tests (http(s) only) and a browser run |
 | Core 5: phone reminders (Web Push, one message a day at your hour: today's sessions, due reviews, next exam, overdue) | Working; payload encryption matches the RFC 8291 test vector, VAPID signature verified, API/cron tests; in the browser the service worker shows the notification; in the Workers runtime the cron built, encrypted and sent a reminder that FCM accepted (410 for the test token). **Not yet tried on a real phone** |
+| Focus helpers: a daily quote (20 real, sourced quotes on order, focus and saying no) on Today and in the morning reminder; an exam countdown on Today (days left, prep done, whether the rest is planned or how much a day is missing, weak topics per exam); a weekly summary on the Week page and as a Sunday notification | Working; unit + API + cron tests, checked in the browser on desktop and iPhone size |
 | Public sign-up, file storage, offline/PWA, visual design | Not started (see "Before going public") |
 
 ## Architecture

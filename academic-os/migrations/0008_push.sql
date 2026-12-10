@@ -1,4 +1,4 @@
--- 0009 (Core 5): phone reminders through Web Push.
+-- 0008 (Core 5): phone reminders through Web Push.
 
 -- One row per browser/device that allowed notifications. The endpoint is the push service URL
 -- the browser handed out; p256dh/auth are its public encryption keys (not secrets of ours).

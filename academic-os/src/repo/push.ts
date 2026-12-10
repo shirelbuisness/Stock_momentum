@@ -1,10 +1,12 @@
 import { newId, type Db } from '../db';
-import { addDays, localDate, localTime } from '../domain/time';
+import { quoteFor } from '../domain/quotes';
+import { addDays, localDate, localTime, weekday } from '../domain/time';
 import { asObject, read, ValidationError } from '../domain/validate';
 import { b64u, isPushEndpoint, sendPush, type SendOutcome, type VapidKeys } from '../push/webpush';
 import { getOverview } from './overview';
 import { materializeReviews } from './topics';
 import { getUser, type User } from './users';
+import { weeklyMessage, weeklySummary } from './weekly';
 import { HttpError } from './util';
 
 export interface PushConfig { keys: VapidKeys; fetchFn?: typeof fetch }
@@ -98,9 +100,10 @@ export async function buildReminder(db: Db, user: User, now: string): Promise<Re
   }
   if (overdue.length) lines.push(`${plural(overdue.length, 'task')} overdue.`);
   if (!lines.length) return null;
+  const q = quoteFor(today);
   return {
     title: head.length ? `Today: ${head.join(' · ')}` : 'Academic OS',
-    body: lines.join(' ').slice(0, 300),
+    body: `${lines.join(' ').slice(0, 300)}\n\n“${q.text}” (${q.author})`,
     url: '/#/overview',
   };
 }
@@ -141,8 +144,7 @@ export async function sendTest(db: Db, userId: string, cfg: PushConfig | null, n
 
 /**
  * Cron, hourly: each user with reminders on gets one message per local day, in the first run
- * within SEND_WINDOW_HOURS after their hour. The day is marked first, so a slow or overlapping
- * run cannot send twice.
+ * within SEND_WINDOW_HOURS after their hour, plus the weekly summary on Sundays.
  */
 export async function sendDueReminders(db: Db, cfg: PushConfig, now: string): Promise<{ users: number; sent: number }> {
   const users = (await db.prepare(
@@ -154,18 +156,29 @@ export async function sendDueReminders(db: Db, cfg: PushConfig, now: string): Pr
   for (const u of users) {
     const today = localDate(now, u.timezone);
     const hour = Number(localTime(now, u.timezone).slice(0, 2));
-    if (u.last_reminder_on === today || hour < u.reminder_hour! || hour >= u.reminder_hour! + SEND_WINDOW_HOURS) continue;
-    const claimed = await db.prepare(
-      'UPDATE users SET last_reminder_on = ? WHERE id = ? AND (last_reminder_on IS NULL OR last_reminder_on <> ?)',
-    ).bind(today, u.id, today).run();
-    if (!claimed.meta.changes) continue;
-    try {
-      const msg = await buildReminder(db, u, now);
-      if (!msg) continue;
-      n += 1;
-      sent += (await deliver(db, u.id, msg, cfg, now)).sent;
-    } catch (e) {
-      console.error('reminder failed', u.id, e instanceof Error ? e.message : 'unknown');
+    if (hour < u.reminder_hour! || hour >= u.reminder_hour! + SEND_WINDOW_HOURS) continue;
+    // Each message claims its day first, so a slow or overlapping run cannot send it twice.
+    const claim = async (col: 'last_reminder_on' | 'last_weekly_on') => !!(await db.prepare(
+      `UPDATE users SET ${col} = ? WHERE id = ? AND (${col} IS NULL OR ${col} <> ?)`,
+    ).bind(today, u.id, today).run()).meta.changes;
+    if (u.last_reminder_on !== today && await claim('last_reminder_on')) {
+      try {
+        const msg = await buildReminder(db, u, now);
+        if (msg) {
+          n += 1;
+          sent += (await deliver(db, u.id, msg, cfg, now)).sent;
+        }
+      } catch (e) {
+        console.error('reminder failed', u.id, e instanceof Error ? e.message : 'unknown');
+      }
+    }
+    // Sunday (the first day of the Israeli week): the weekly summary, as its own notification.
+    if (weekday(today) === 0 && u.last_weekly_on !== today && await claim('last_weekly_on')) {
+      try {
+        sent += (await deliver(db, u.id, weeklyMessage(await weeklySummary(db, u, now)), cfg, now)).sent;
+      } catch (e) {
+        console.error('weekly summary failed', u.id, e instanceof Error ? e.message : 'unknown');
+      }
     }
   }
   return { users: n, sent };

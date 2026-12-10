@@ -1,11 +1,13 @@
 import type { Db } from '../db';
 import { courseBalance, requiredDailyPace, suggestToday, type BalanceSession, type CourseBalance, type PlanTask, type Suggestion } from '../domain/planning';
 import { addDays, localDate, zonedToUtc } from '../domain/time';
+import { examCountdown, type ExamCountdown } from '../domain/exams';
+import { quoteFor, type Quote } from '../domain/quotes';
 import type { SyncRun } from '../domain/types';
 import { dueBucket, type DueBucket } from '../domain/workload';
 import { listMissedSessions, listSessions, type AgendaSession } from './sessions';
 import { listTasksWithProgress, type TaskWithProgress } from './tasks';
-import { weakAreas, type WeakArea } from './topics';
+import { examCoverage, weakAreas, type WeakArea } from './topics';
 
 export interface Overview {
   now: string;
@@ -37,6 +39,10 @@ export interface Overview {
   weak_areas: WeakArea[];
   /** One topic to study today: the weakest topic before the nearest exam (≤ 21 days), if any. */
   focus: WeakArea | null;
+  /** Upcoming exams and quizzes (≤ 60 days): days left and whether the prep is on pace. */
+  exams: ExamCountdown[];
+  /** Today's quote (the same one the phone reminder carries). */
+  quote: Quote;
 }
 
 export async function getOverview(db: Db, userId: string, now: string, tz: string, dailyMinutes: number): Promise<Overview> {
@@ -108,5 +114,7 @@ export async function getOverview(db: Db, userId: string, now: string, tz: strin
     agenda, last_sync,
     weak_areas: weak.slice(0, 5),
     focus: weak.find((x) => x.exam_in_days !== null && x.exam_in_days <= 21 && !x.topic.review_due) ?? null,
+    exams: examCountdown(tasks, now, tz, dailyMinutes, await examCoverage(db, userId, tz, now)),
+    quote: quoteFor(today),
   };
 }

@@ -130,3 +130,20 @@ ul.topics.card { padding: 4px 12px; }
 
 .error { color: var(--danger); }
 .quiz-link { display: inline-flex; align-items: center; gap: 4px; margin: 6px 0; text-decoration: none; }
+/* Daily quote */
+.quote { margin: 0 0 16px; padding: 10px 14px; border-left: 3px solid var(--accent); background: var(--surface); border-radius: 0 8px 8px 0; }
+.quote blockquote { margin: 0; font-style: italic; }
+.quote figcaption { margin-top: 4px; font-size: .85rem; }
+/* Exam countdown */
+.exams li.exam { display: flex; gap: 12px; align-items: flex-start; padding: 8px 0; border-top: 1px solid var(--line); }
+.exams li.exam:first-child { border-top: 0; }
+.exam .days { min-width: 52px; text-align: center; border: 1px solid var(--line); border-radius: 8px; padding: 4px; line-height: 1.1; }
+.exam .days strong { display: block; font-size: 1.4rem; } .exam .days span { font-size: .75rem; color: var(--muted); }
+.exam.at_risk .days { border-color: var(--danger); color: var(--danger); }
+.exam.needs_plan .days { border-color: var(--warn); }
+.bar { height: 6px; border-radius: 3px; background: var(--line); margin: 6px 0 4px; overflow: hidden; }
+.bar span { display: block; height: 100%; background: var(--accent); }
+.pace.at_risk { color: var(--danger); } .pace.needs_plan { color: var(--warn); } .pace.on_pace, .pace.ready { color: #2e8b57; }
+/* Weekly summary */
+.weekly-cols { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 16px; }
+.weekly-cols p { margin: 0 0 6px; }

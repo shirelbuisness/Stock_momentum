@@ -15,6 +15,7 @@ export interface User {
   /** Local hour of the daily phone reminder; null = off. */
   reminder_hour: number | null;
   last_reminder_on: string | null;
+  last_weekly_on: string | null;
   version: number;
   created_at: string;
   updated_at: string;

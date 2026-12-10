@@ -4,6 +4,7 @@ import { createCourse, deleteCourse, listCourses, parseCourseInput, updateCourse
 import { exportCalendar, exportWorkspace } from '../repo/export';
 import { isLegacyOwner, claimLegacyRows, legacyStatus } from '../repo/ownership';
 import { getOverview } from '../repo/overview';
+import { weeklySummary } from '../repo/weekly';
 import { createRule, deleteRule, listRules, materializeAll, parseRuleInput, updateRule } from '../repo/recurrences';
 import {
   createSession, deleteSession, listSessions, parseSessionInput, parseSplitInput, splitTask, updateSession,
@@ -75,6 +76,11 @@ route('GET', '/api/overview', async (c) => {
   await materializeAll(c.db, c.now(), uid(c));
   await materializeReviews(c.db, uid(c), tz(c), c.now());
   return getOverview(c.db, uid(c), c.now(), tz(c), c.user.daily_study_minutes);
+});
+
+route('GET', '/api/weekly-summary', async (c) => {
+  await materializeReviews(c.db, uid(c), tz(c), c.now());
+  return weeklySummary(c.db, c.user, c.now());
 });
 
 route('GET', '/api/courses', (c, _r, _p, u) => listCourses(c.db, uid(c), u.searchParams.get('archived') === '1'));

@@ -1,13 +1,13 @@
-// Academic OS service worker: shows the daily reminder and opens the app when it is tapped.
+// Academic OS service worker: shows the daily reminder and the Sunday summary, and opens the app when it is tapped.
 // No offline caching (yet): every page load still goes to the network.
 self.addEventListener('install', () => self.skipWaiting());
 self.addEventListener('activate', (e) => e.waitUntil(self.clients.claim()));
 
 self.addEventListener('push', (e) => {
-  let d = { title: 'Academic OS', body: '', url: '/#/overview' };
+  let d = { title: 'Academic OS', body: '', url: '/#/overview', tag: 'academic-os-daily' };
   try { if (e.data) d = { ...d, ...e.data.json() }; } catch { /* keep the default */ }
   e.waitUntil(self.registration.showNotification(d.title, {
-    body: d.body, icon: '/icon-192.png', badge: '/icon-192.png', tag: 'academic-os-daily', data: { url: d.url },
+    body: d.body, icon: '/icon-192.png', badge: '/icon-192.png', tag: String(d.tag).slice(0, 64), data: { url: d.url },
   }));
 });
 

@@ -174,7 +174,8 @@ describe('daily reminder', () => {
     const msg = await buildReminder(db, await getUser(db, alice.id), NOW);
     expect(msg).toEqual({
       title: 'Today: 1 study session · 1 review',
-      body: 'First at 16:00: Essay. Review: Krebs cycle. Midterm in 4 days. 1 task overdue.',
+      // The day's quote rides along (30 Nov 2026 falls on Dieter Rams).
+      body: 'First at 16:00: Essay. Review: Krebs cycle. Midterm in 4 days. 1 task overdue.\n\n“Less, but better.” (Dieter Rams)',
       url: '/#/overview',
     });
     expect(await buildReminder(db, await getUser(db, bob.id), NOW)).toBeNull(); // empty day: no message
