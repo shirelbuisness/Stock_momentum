@@ -5,16 +5,18 @@ on in the code. **Nothing here is decided.** The "Suggested" column is Claude's 
 is blank on purpose. The prereg (`docs/preregistration-B-draft.md`) must be edited and signed with your choices
 **before the first real DEV-A run**; after that, any change = v2 with a date and a reason.
 
+**Read first (added 16.12.2026):** the prereg draft's new *Definitions* section (what R, net R, Sharpe, drawdown, months and quarters mean in the code) and `docs/gate-power-2026-12-16.md` (how strict the holdout gate is, by simulation).
+
 How to use: tick one box per row, write the date, sign at the bottom, then copy the choices into the prereg's `[ ]`
 brackets (the open ones) and the new lines (the added ones).
 
 ## Part 1. Already open in the prereg (the brackets)
 | # | Choice | Options | Suggested | Chosen | What it changes |
 |---|---|---|---|---|---|
-| 1 | Net-R bar (pass gate 1, holdout) | ☐ +0.05R  ☐ +0.08R | +0.08R: the half spread (3 bp) is still an assumption until SIP quotes calibrate it, so ask for a margin | | `gate_b.py holdout --net-r-bar` (required, no default) |
+| 1 | Net-R bar (pass gate 1, holdout) | ☐ +0.05R  ☐ +0.08R | +0.08R: the half spread (3 bp) is still an assumption until SIP quotes calibrate it, so ask for a margin. (Simulation, row 12: with fat-tailed trades t ≥ 2 already forces the mean above ~0.09R, so this choice may not bind in practice.) | | `gate_b.py holdout --net-r-bar` (required, no default) |
 | 2 | Breakeven-slippage bar (pass gate 7) | ☐ 1 tick  ☐ 2 ticks per side | 2 ticks: the plan's reading rule is "B as specified does not get deployed below 2" | | `gate_b.py holdout --breakeven-ticks-bar` (required, no default) |
 | 3 | F1 cost-filter multiple | ☐ 3×  ☐ 5× | team call. **Note:** the frozen `variants_b.json` has 5×. Picking 3× means editing that file, which needs your explicit approval and a new freeze date. Look at how many trades F1 keeps on DEV-A before reading its result (on the synthetic bench, 5× kept none) | | `min_stop_cost_mult` in `variants_b.json` |
-| 4 | Sharpe sizing | ☐ 1× equal notional (equity/20 per name)  ☐ equal $ risk | 1× equal notional (as implemented; mean R per trade stays equal-risk) | | which daily series feeds Sharpe, drawdown, DSR |
+| 4 | Sizing of the portfolio items (Sharpe, drawdown, months, quarters) | ☐ 1× equal notional (equity/20 per name, as implemented)  ☐ equal $ risk per trade with a per-name notional cap | 1× equal notional, and **report the share of trades where an equal-$-risk size would hit the cap**. External review prefers equal $ risk + cap (equal notional lets the most volatile names dominate risk). Checked on the benchmark trades: at 0.25% risk per trade and a 5% (or even 10%) per-name cap, the cap binds on **100%** of trades for the base, L1 and L2 (the uncapped size would be 82%, 33% and 16.5% of equity), so the two options give nearly the same series. Mean R per trade stays equal-$-risk as a normalising unit, not the dollars actually risked | | which daily series feeds Sharpe, drawdown, months, quarters. Equal-$-risk-with-cap is **not built**; if chosen it becomes a switch before DEV-A |
 
 ## Part 2. Not in the prereg yet, but they change numbers (decide before DEV-A is read)
 | # | Choice | Options | Suggested | Chosen | Switch in the code (default = today's behaviour) |
@@ -25,6 +27,9 @@ brackets (the open ones) and the new lines (the added ones).
 | 8 | Ticker-reuse warnings | ☐ warn only  ☐ exclude flagged ticker-days (a data rule) | decide **after** looking at `data/identity_warnings.csv` from the first download, and **before** DEV-A numbers are read | | not implemented as an exclusion yet |
 | 9 | "≥ 6 of 8 quarters" | ☐ ≥ 6 positive calendar quarters  ☐ exactly 8-quarter windows | ≥ 6 positive calendar quarters (as implemented) | | `gate_b.py holdout` |
 | 10 | Survivorship label | ☐ accept "survivor-biased" on every result  ☐ add a source for inactive tickers | depends on the probe's delisted-names line | | wording of every report |
+| 11 | Months and quarters items (6b, 6c) on the holdout | ☐ keep as vetoes (as now)  ☐ report as description only; judge them on DEV-A and DEV-B pooled | keep as written. External review argued they are noisy (a true Sharpe-1.0 strategy passes ≥ 60% months over 24 months only ~54% of the time if returns are normal). Our simulation on the benchmark trade shape says they are **not the driver**: dropping both lifts the joint pass rate at +0.08R only from 33% to 37%. Revisit with real DEV-A trades | | `gate_b.py holdout` (items 6b, 6c) |
+| 12 | Gate strictness (simulated, `docs/gate-power-2026-12-16.md`) | ☐ accept: keep the holdout gate as written  ☐ discuss before signing | accept knowingly. On the benchmark trade shape a true edge exactly at +0.08R passes the simulated items only ~1/3 of the time; ~+0.14R is needed for 80%. The binding item is **t ≥ 2** (fat-tailed single trades), and the +0.05R vs +0.08R bar (row 1) made **no difference** there. Re-run `power_b.py` on real DEV-A trades before relying on any of this | | nothing changes in code |
+| 13 | The plan's "max DD ≤ ~15R" target | ☐ withdrawn: gate 5 (< 25% on the 1× curve) replaces it; R-drawdown stays a diagnostic  ☐ keep (then define it) | withdrawn. Median R-drawdown over a 2-year holdout is ~148R at +0.08R, ~104R at +0.15R, ~47R at +0.30R on the benchmark trade shape, so a 15R limit could never be met; the 1× drawdown for the same runs is 0.7–2%, so the 25% gate is only a catastrophe guard | | wording already changed in the prereg Definitions, plan v3 §1 and CLAUDE.md |
 
 ## Part 3. Can wait (no effect on DEV-A numbers)
 - **Scratch threshold** |R| ≤ 0.05: a report label only. Keep.

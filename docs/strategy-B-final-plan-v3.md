@@ -4,7 +4,7 @@ Builds on `strategy-B-build-plan.md` (rev 2: rules, data path, fill model, risk)
 ## 1. Goal, stated honestly
 - **Goal:** profitable after ALL costs, with few losing *months*, not zero losing *trades*.
 - ORB wins on only ~17–25% of trades at a 10%-ATR stop (QC users, the index replication, the BBT deck; the paper's 48.4% "hit ratio" is undefined), and a few big trend days pay for everything. A backtest with no losers means the rules were bent around past losing days (overfitting).
-- **Healthy targets (statistician):** win rate 35–55% (after the wider-stop fix), profit factor 1.2–1.6 (> 2.5 = suspicious), ≥ 60% of months positive, ≥ 6/8 quarters positive, max DD ≤ ~15R, positive at 2× slippage, stable across years.
+- **Healthy targets (statistician):** win rate 35–55% (after the wider-stop fix), profit factor 1.2–1.6 (> 2.5 = suspicious), ≥ 60% of months positive, ≥ 6/8 quarters positive, max DD < 25% of equity on the 1× equal-notional curve (the gate; the earlier "≤ ~15R" is withdrawn: R-drawdown is a diagnostic, see the prereg's Definitions), positive at 2× slippage, stable across years.
 
 ## 2. Why losses are large today: the stop is inside the noise
 - Cost per trade scales with 1/stop. With a $0.25 stop (10% ATR), cost ≈ 0.17R. With a 25% ATR stop it is ≈ 0.07R.

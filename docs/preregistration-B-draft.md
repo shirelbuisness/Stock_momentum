@@ -21,6 +21,18 @@ Date: 27.11.2026. Must be signed by both partners before the first real DEV run.
 - **Sanity gate on B0-replication over DEV:** commission-only gross Sharpe ≥ 2.0; failing it points to data or code.
 - **HOLDOUT:** 2024-01-01 → 2025-12-31, behind the guard, **run once** (base + at most 2 promoted variants), same code_sha.
 
+## Definitions (added 16.12.2026, draft rev 3.1: definitions only, no gate value changed)
+These document what `strategy_b/b_mvb.py` and `gate_b.py` compute today, so the gates below mean one thing.
+- **R** = the per-trade risk unit: the stop distance per share, measured from the executed entry price (10% of ATR14 for the base; other versions per their knob; the OR-low stop is the distance to the OR low, floored at max(10% ATR, 2× round-trip cost) and capped at 50% ATR).
+- **Net R** of a trade = (exit price − entry price − 2 × commission per share) ÷ R. Entry and exit prices already include half spread and slippage. Gross R adds spread and slippage back on both legs.
+- **Mean net R per trade (gate 1)** treats every trade as risking the same dollars (equal-$-risk). Its t-statistic is clustered by day.
+- **Portfolio quantities (gates 2, 5 and 6: Sharpe, max drawdown, months, quarters)** use the **1× equal-notional daily return**: for each session, the sum over that day's trades of (net P&L ÷ entry notional) ÷ top_n (1/top_n of equity per position, i.e. 1/20), with days without trades counting 0. Cumulative return is additive, not compounded.
+  - Sharpe = mean ÷ standard deviation of these daily returns × √252, over every session of the run.
+  - **Max drawdown (gate 5)** = the largest peak-to-trough fall of the cumulative 1× return, as a fraction of starting equity; the gate is < 25%. (As coded, the first day's value is the first peak, so a loss before the first gain is not counted from the starting equity: a small known under-count, irrelevant while this gate does not bind.)
+  - A month (quarter) is positive if the sum of daily 1× returns in that calendar month (quarter) is > 0; a month without trades is not positive.
+- The two sizings differ (equal $ risk for mean R, equal notional for the portfolio items). Which one should drive the portfolio items is an open signing choice (`docs/signing-sheet-B.md`).
+- **R-drawdown** (peak-to-trough of cumulative net R over trades in time order) is a **diagnostic, not a gate**. It adds up R across trades that are open at the same time, and it is huge even for a good strategy: on the synthetic benchmark trade shape a true +0.30R edge has a median R-drawdown of about 47R over a 2-year holdout (+0.08R: about 148R; `power_b.py`). The earlier "max DD ≤ ~15R" target in the plan is withdrawn; gate 5 above replaces it.
+
 ## Cost model (locked)
 - $0.0035/share + half spread (3 bp until calibrated with SIP quotes, then the measured value) + k slippage per side, with base k = max(1 tick, 2 bp); stress at 2k.
 - Borrow 0 in the base case; stress = 30 bp/yr with HTB names skipped.

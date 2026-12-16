@@ -41,6 +41,8 @@ Where: 💻 = Shirel's own machine (the cloud environment blocks Alpaca and lose
 - **Do not run DEV-A yet.** The prereg says it must be signed before the first real DEV run (M2).
 
 ## M2: sign the prereg (S + T, ~1 meeting)
+**Before the meeting read:** the prereg's new *Definitions* section and `docs/gate-power-2026-12-16.md` (the holdout gate is strict: a true edge at the bar passes only about a third of the time on the benchmark trade shape).
+
 **Use `docs/signing-sheet-B.md`**: one page with every choice, options, a blank "chosen" column and the code switch for each (`--exit-cost-at-exit-px`, `--dsr-var-exclude-replication`; both default off = today's behaviour, tested).
 
 Everything that changes a number or a gate must be written in **before** DEV-A is read. Recommended defaults are from `followup-2026-11-28.md` and the night log; they are proposals, not decisions.
@@ -67,6 +69,11 @@ Everything that changes a number or a gate must be written in **before** DEV-A i
 
 - [ ] Fill every `[ ]` in `preregistration-B-draft.md`, add the SPA rule, date it, both sign. Any later change = v2 with date + reason.
 
+## M1b: measure real spreads BEFORE any P&L is read (S 💻 keys, C ☁️ reviews)
+The external review's top recommendation: cost is the biggest risk (cost per trade ≈ 0.13–0.39R at a 10%-ATR stop; verified against our code). After M1 and before reading DEV-A returns:
+- [ ] `fetch_b_data.py quotes` + `spread_b.py` on a sample of triggered entries across years; also compare the ask at the first trigger trade with our trigger price (trigger-to-fill cost). No P&L needed; this can change whether the 3 bp assumption may be signed.
+- [ ] IEX vs SIP top-20 overlap on ~60 DEV days (decides the live 09:35 feed).
+
 ## M3: DEV-A 2016–2020 (S 💻 runs, C ☁️ reviews)
 - [ ] `python run_dev_a.py` (probe → … → DEV-A → ticks → rerun → shortlist → draft `docs/results-DEV-A.md`). Expect ≈ 15 min per backtest pass at real size (synthetic bench: 14.8 min, 5 GB RAM), plus the tick download.
 - [ ] Read in this order: data diagnostics → **B0-replication sanity gate** → base row (mean R net, same-bar share, R if OHLC path) → nulls → gate statistics → market exposure.
@@ -75,6 +82,7 @@ Everything that changes a number or a gate must be written in **before** DEV-A i
 - [ ] **F8 input:** the report's "Market exposure" section. F8 helps only if the base's mean net R on F8 red-signal days is negative after costs; otherwise half size beats skipping.
 - [ ] **IEX vs SIP overlap** on ~60 DEV days (queue ad) → decides the live ranking feed (#12 / D6).
 - [ ] Measure the real runtime (queue z3).
+- [ ] **Rerun the gate power on the real DEV-A trades:** `python power_b.py --run runs/<DEV-A run> --bar <chosen bar>`; if the real trade shape is much less fat-tailed, the picture changes (bar choice, t ≥ 2).
 - [ ] C: boss review of the draft (verifier on real trades, one number by hand, NOT-verified list) → `docs/results-DEV-A.md` final.
 - [ ] `gate_b.py shortlist` result recorded; **no hand edits to the shortlist.**
 
