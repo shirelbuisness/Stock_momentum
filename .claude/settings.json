@@ -41,29 +41,6 @@
       "Bash(find * -delete*)",
       "Read(./.env)",
       "Read(./.env.*)"
-    ],
-    "ask": [
-      "Bash(vercel *--prod*)",
-      "Bash(vercel deploy*--prod*)",
-      "Bash(npm publish*)",
-      "Bash(gh * create*)",
-      "Bash(gh * merge*)",
-      "Bash(gh * close*)",
-      "Bash(gh * comment*)",
-      "Bash(gh * edit*)",
-      "Bash(gh * delete*)",
-      "Bash(gh release *)",
-      "Bash(supabase db *)",
-      "Bash(curl *-X POST*)",
-      "Bash(curl *-X PUT*)",
-      "Bash(curl *-X DELETE*)",
-      "Bash(curl *-d *)",
-      "Bash(curl *--data*)",
-      "Bash(curl *-F *)",
-      "Bash(python *live*)",
-      "Bash(python *order*)",
-      "Bash(python *trade*)",
-      "Bash(python *execute*)"
     ]
   }
 }
