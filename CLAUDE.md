@@ -47,3 +47,7 @@ Goal: a machine that, after ALL costs, makes more money than it loses. Fail fast
 - Ticker reuse can mix companies. The ETF filter is a name heuristic.
 - Not built yet: DSR, SPA, PBO, random-skip null (needed before DEV-B, not before DEV-A).
 - The prereg must still pick: the Sharpe sizing, the breakeven-slippage threshold (1 or 2 ticks), the net-R bar (+0.05R or +0.08R), and the cost-filter multiple (3× or 5×).
+
+
+## Action log
+After each git push, deploy, deletion or external request, append one plain-words line to ACTIONS.md (date, action, target, result).
