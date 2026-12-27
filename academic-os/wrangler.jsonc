@@ -3,7 +3,13 @@
   "name": "academic-os",
   "main": "src/worker/index.ts",
   "compatibility_date": "2026-11-01",
-  "workers_dev": false,
+  // Served only on its workers.dev URL, with Cloudflare Access turned on for it in the dashboard
+  // (Settings > Domains & Routes > Enable Cloudflare Access). The Worker also verifies the Access JWT
+  // itself, so a request that skips Access gets 401/503. Version preview URLs are off.
+  "workers_dev": true,
+  "preview_urls": false,
+  // ACCESS_TEAM_DOMAIN, ACCESS_AUD and ALLOWED_EMAILS are set in the dashboard; keep them on deploy.
+  "keep_vars": true,
   "assets": {
     "directory": "./dist",
     "binding": "ASSETS",
@@ -15,18 +21,20 @@
       "binding": "DB",
       "database_name": "academic-os",
       // Replace with the id printed by `wrangler d1 create academic-os`.
-      "database_id": "00000000-0000-0000-0000-000000000000",
+      "database_id": "7a3764d2-c8a0-4391-8518-5c5508b91c90",
       "migrations_dir": "migrations"
     }
   ],
   // Course files from Moodle (in-app downloads). Create once: wrangler r2 bucket create academic-os-files
-  "r2_buckets": [{ "binding": "FILES", "bucket_name": "academic-os-files" }],
+  // Off until R2 is enabled on the account: without it, files are listed (pending) but not stored in the app.
+  // "r2_buckets": [{ "binding": "FILES", "bucket_name": "academic-os-files" }],
   // Hourly: phone reminders at each user's chosen hour. Every 6th hour (UTC 0/6/12/18) also rolls
   // recurring occurrences forward, syncs integrations, creates reviews and re-plans.
   "triggers": { "crons": ["17 * * * *"] },
   "vars": {
     // Default timezone for new users; each user's own setting (Settings) overrides it.
-    "TIMEZONE": "UTC"
+    "TIMEZONE": "Asia/Jerusalem",
+    "MOODLE_ALLOWED_HOSTS": "moodle.tau.ac.il,nidp.tau.ac.il"
     // ACCESS_TEAM_DOMAIN, ACCESS_AUD, ALLOWED_EMAILS: set in the dashboard or here after creating the Access app.
     // Per-user connections are created in Settings. Secrets (never commit them):
     //   wrangler secret put INTEGRATION_KEY     (base64 of 32 random bytes)
