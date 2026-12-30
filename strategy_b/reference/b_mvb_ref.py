@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 # FROZEN REFERENCE (night 27.11.2026): b_mvb.py at commit 5df263c, BEFORE the speed work. Never edit.
 # test_speed_equivalence.py runs it next to the optimized b_mvb.py and requires identical outputs.
+# ONE deliberate change since the freeze: the 1e-9 tolerance in the 1-tick-through comparison (finding R10, 30.12.2026),
+# applied here and in b_mvb.py together so the equivalence test still compares like with like.
 """
 b_mvb.py: minimum-viable multi-variant backtester for Strategy B
 (ORB on Stocks in Play, Zarattini, Barbon & Aziz 2024), with a loss-reduction track.
@@ -271,7 +273,7 @@ def simulate_trade(bars: pd.DataFrame, side: int, trigger: float, atr: float, k:
         trig = trigger
         other = or_other_side
     cut = hm(k.entry_cutoff)
-    can_enter = (t <= cut) & (h >= trig + TICK)
+    can_enter = (t <= cut) & (h >= trig + TICK - 1e-9)       # R10 fix (30.12.2026): float tolerance, see b_mvb.one_tick_through
     if not can_enter.any():
         return TradeResult(False, exit_reason="no_trigger")
     j = int(np.argmax(can_enter))

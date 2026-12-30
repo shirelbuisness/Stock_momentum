@@ -76,7 +76,7 @@ def independent_trade(bars: pd.DataFrame, atr: float, stop_atr=0.10, hs_bp=3.0, 
     entry = None
     for i, b in day_bars.iterrows():
         if entry is None:
-            if b.h >= trig + TICK:
+            if b.h >= trig + TICK - 1e-9:                      # cents are floats: 1.12 + 0.01 = 1.1300000000000001 (R10)
                 entry = max(trig, b.o) + hs + k
                 stop = entry - stop_atr * atr
                 ei = i

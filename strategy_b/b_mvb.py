@@ -38,6 +38,16 @@ import pandas as pd
 
 HOLDOUT_START = "2024-01-01"
 TICK = 0.01
+TICK_EPS = 1e-9      # float tolerance when a price is compared with "level + 1 tick" (see one_tick_through)
+
+
+def one_tick_through(high, level):
+    """True where `high` trades at least 1 tick THROUGH `level` (high >= level + 1 tick). Prices are cents stored as floats,
+    so a high exactly one cent above the level can read as 1 ulp BELOW level + 0.01 (e.g. 1.12 + 0.01 = 1.1300000000000001
+    > 1.13): without a tolerance about 6% of exact one-tick crossings were missed (finding R10, 30.12.2026)."""
+    return high >= level + TICK - TICK_EPS
+
+
 
 
 # ----------------------------------------------------------------------------- parameters
@@ -307,7 +317,7 @@ def simulate_trade(bars, side: int, trigger: float, atr: float, k: Knobs,
         trig = trigger
         other = or_other_side
     cut = hm(k.entry_cutoff)
-    can_enter = (t <= cut) & (h >= trig + TICK)
+    can_enter = (t <= cut) & one_tick_through(h, trig)
     if not can_enter.any():
         return TradeResult(False, exit_reason="no_trigger")
     j = int(np.argmax(can_enter))

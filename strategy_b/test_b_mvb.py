@@ -476,3 +476,31 @@ def test_dsr_flag_excludes_replication_sharpe_from_variance_only(tmp_path):
     ex = log.drop("b__replication").to_numpy() / np.sqrt(252)
     assert gc["var_sr"] == pytest.approx(np.var(ex, ddof=1))                            # replication left out
     assert ga["var_sr"] == pytest.approx(np.var(log.to_numpy() / np.sqrt(252), ddof=1))  # default: included
+
+
+# ------------------------------------------------------------------ finding R10: "1 tick through" with cents stored as floats
+def test_one_tick_through_on_the_whole_cent_grid():
+    cents = np.arange(100, 50001)                                   # triggers $1.00 .. $500.00
+    trig = np.round(cents / 100, 2)
+    assert B.one_tick_through(np.round((cents + 1) / 100, 2), trig).all()          # exactly one cent above: ALWAYS a trigger
+    assert B.one_tick_through(np.round((cents + 3) / 100, 2), trig).all()
+    assert not B.one_tick_through(trig, trig).any()                                # touching is not enough
+    assert not B.one_tick_through(np.round((cents - 1) / 100, 2), trig).any()
+    assert not B.one_tick_through(trig + 0.005, trig).any()                        # half a tick through is not a tick
+    # the mirror (a short works on negated prices): exactly one cent below the trigger always triggers
+    assert B.one_tick_through(-np.round((cents - 1) / 100, 2), -trig).all()
+    # the plain float comparison would have missed these (this is what the bug was)
+    assert (~(np.round((cents + 1) / 100, 2) >= trig + B.TICK)).sum() > 1000
+
+
+@pytest.mark.parametrize("trigger", [1.12, 1.37, 16.01, 16.03, 73.57])
+def test_a_bar_exactly_one_cent_through_the_trigger_triggers_the_entry(trigger):
+    hi = round(trigger + 0.01, 2)
+    b = bars([("09:35", trigger - 0.02, hi, trigger - 0.03, trigger), ("15:58", trigger, trigger, trigger, trigger)])
+    r = B.simulate_trade(b, 1, trigger, 1.0, K0, B.hm("09:35"), B.hm("15:58"), trigger - 0.2)        # ATR $1: stop 10c, never < a tick
+    assert r.filled and r.entry_t == B.hm("09:35"), (trigger, r.exit_reason)
+    # and the short mirror: a low exactly one cent below the trigger
+    lo = round(trigger - 0.01, 2)
+    bs = bars([("09:35", trigger + 0.02, trigger + 0.03, lo, trigger), ("15:58", trigger, trigger, trigger, trigger)])
+    rs = B.simulate_trade(bs, -1, trigger, 1.0, K0, B.hm("09:35"), B.hm("15:58"), trigger + 0.2)
+    assert rs.filled and rs.entry_t == B.hm("09:35"), (trigger, rs.exit_reason)
