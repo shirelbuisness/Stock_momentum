@@ -101,8 +101,9 @@ def _absent_add(p: str, names: list[str]):
             f.write("\n".join(names) + "\n")
 
 
-def shadow_trades(client, data_dir: str, day: str, var: B.Variant, feed: str):
-    """(trades DataFrame from b_mvb.run_many, candidates). Market data only."""
+def candidates_for(client, data_dir: str, day: str, var: B.Variant, feed: str):
+    """The selection exactly as live would make it at the decision time: (candidates, opening table, daily features,
+    daily history before the day). Market data only. shadow_trades() simulates on it; m1b_overlap.py compares feeds on it."""
     k = var.knobs
     syms = sorted(set(D.day_universe(data_dir, day)) | {"SPY"})
     split = D.fetch_today_split(client, day, syms)
@@ -117,6 +118,13 @@ def shadow_trades(client, data_dir: str, day: str, var: B.Variant, feed: str):
             cand[cand["side"] == np.sign(spy["c"].iloc[0] - prev)]
     cand = cand[[np.isfinite(B.entry_trigger(r, int(r["side"]), k)) for _, r in cand.iterrows()]] \
         if len(cand) else cand
+    return cand, otd, dfd, daily
+
+
+def shadow_trades(client, data_dir: str, day: str, var: B.Variant, feed: str):
+    """(trades DataFrame from b_mvb.run_many, candidates). Market data only."""
+    cand, otd, dfd, daily = candidates_for(client, data_dir, day, var, feed)
+    prev = D.spy_prev_close(daily)
     if cand.empty:
         return B._trades_df([]), cand
     close = B.EARLY_CLOSES.get(day, "16:00")
@@ -213,4 +221,5 @@ def main(argv=None, client=None):
 
 
 if __name__ == "__main__":
+    F.load_env_file()
     main()

@@ -69,18 +69,20 @@ Everything that changes a number or a gate must be written in **before** DEV-A i
 
 - [ ] Fill every `[ ]` in `preregistration-B-draft.md`, add the SPA rule, date it, both sign. Any later change = v2 with date + reason.
 
-## M1b: measure real spreads BEFORE any P&L is read (S 💻 keys, C ☁️ reviews)
-The external review's top recommendation: cost is the biggest risk (cost per trade ≈ 0.13–0.39R at a 10%-ATR stop; verified against our code). After M1 and before reading DEV-A returns:
-- [ ] `fetch_b_data.py quotes` + `spread_b.py` on a sample of triggered entries across years; also compare the ask at the first trigger trade with our trigger price (trigger-to-fill cost). No P&L needed; this can change whether the 3 bp assumption may be signed.
-- [ ] IEX vs SIP top-20 overlap on ~60 DEV days (decides the live 09:35 feed).
+## M1b: measure real costs BEFORE any P&L is read (S 💻 keys, C ☁️ reviews)
+The external review's top recommendation: cost is the biggest risk (cost per trade ≈ 0.13–0.39R at a 10%-ATR stop; verified against our code). After M1 and **before DEV-A is read**; agree the pass marks first (the sheet's rows 14–15). Tools are built and rehearsed offline (`test_m1b.py`, `test_m1b_overlap.py`):
+- [ ] `python m1b_sample.py --data data` → blinded sample of ~400 base entries across 2016–2020 (no P&L in the file; nothing logged as a trial).
+- [ ] `python fetch_b_data.py ticks --trades data/m1b_sample.csv`, then `python fetch_b_data.py trigger_quotes --trades data/m1b_sample.csv`, then `python m1b_report.py --sample data/m1b_sample.csv` → measured spread and the ask at the first print through the trigger vs the model's 3 bp / 1-tick entry cost, in $, bp and R. A FAIL means the cost assumption must not be signed as it stands.
+- [ ] `python m1b_overlap.py --data data --days 60` → IEX vs SIP top-N overlap on 60 DEV days (decides the live 09:35 feed; about 8,000 calls, 40 minutes).
+- Commands and timings: `docs/START-HERE-M1.md`. Review with the `review-real-result` skill.
 
 ## M3: DEV-A 2016–2020 (S 💻 runs, C ☁️ reviews)
 - [ ] `python run_dev_a.py` (probe → … → DEV-A → ticks → rerun → shortlist → draft `docs/results-DEV-A.md`). Expect ≈ 15 min per backtest pass at real size (synthetic bench: 14.8 min, 5 GB RAM), plus the tick download.
 - [ ] Read in this order: data diagnostics → **B0-replication sanity gate** → base row (mean R net, same-bar share, R if OHLC path) → nulls → gate statistics → market exposure.
 - [ ] Decide base vs stop versions **only on the tick-resolved run** (R9).
-- [ ] `fetch_b_data.py quotes` + `spread_b.py` → is the assumed 3 bp half spread realistic? (Diagnostic; a re-costed run is a new trial.)
+- [ ] `fetch_b_data.py quotes` + `spread_b.py` on the DEV-A run's own trades (diagnostic; a re-costed run is a new trial). The blinded measurement of the same question is M1b, done BEFORE this step.
 - [ ] **F8 input:** the report's "Market exposure" section. F8 helps only if the base's mean net R on F8 red-signal days is negative after costs; otherwise half size beats skipping.
-- [ ] **IEX vs SIP overlap** on ~60 DEV days (queue ad) → decides the live ranking feed (#12 / D6).
+- [x] IEX vs SIP overlap is M1b (above); its result feeds the live ranking feed decision (#12 / D6).
 - [ ] Measure the real runtime (queue z3).
 - [ ] **Rerun the gate power on the real DEV-A trades:** `python power_b.py --run runs/<DEV-A run> --bar <chosen bar>`; if the real trade shape is much less fat-tailed, the picture changes (bar choice, t ≥ 2).
 - [ ] C: boss review of the draft (verifier on real trades, one number by hand, NOT-verified list) → `docs/results-DEV-A.md` final.

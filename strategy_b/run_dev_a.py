@@ -200,4 +200,5 @@ def main(argv=None, client=None):
 
 
 if __name__ == "__main__":
+    F.load_env_file()
     main()

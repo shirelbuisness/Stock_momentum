@@ -16,6 +16,12 @@ Stages (each is resumable; finished pieces are skipped on rerun):
             model trades, for the cost calibration (spread_b.py). The cost model's 3 bp half spread is an
             assumption until this is measured.
 
+  trigger_quotes
+            M1b cost measurement. For a BLINDED sample of entries (m1b_sample.py: no P&L in the file) and the tick
+            prints already downloaded by `ticks`: find the first print at least 1 tick through the trigger and fetch
+            the SIP NBBO prevailing at that moment -> data/trigger_quotes.csv (bid, ask, quote age). m1b_report.py
+            compares the ask (the price a buy stop would really pay) with the model's entry price.
+
 Keys: environment APCA_API_KEY_ID and APCA_API_SECRET_KEY (a free Alpaca account is enough).
 Everything is written under --data (default ./data). Nothing in the output depends on today's date except
 the survivorship caveat of the asset list, which is written to data/README_data.md.
@@ -57,6 +63,52 @@ NON_COMMON = re.compile(
     r"\b(?:ETF|ETN|FUND|TRUST|WARRANTS?|RIGHTS?|UNITS?|PREFERRED|PFD|DEPOSITARY|NOTES?|BOND|INDEX|ISHARES|"
     r"SPDR|PROSHARES|DIREXION|INVESCO|VANGUARD|ACQUISITION CORP)\b", re.I)
 COMMON_EXCHANGES = {"NYSE", "NASDAQ", "AMEX", "ARCA", "BATS"}
+
+
+# ----------------------------------------------------------------------------- keys from a local .env
+ENV_KEY_NAMES = ("APCA_API_KEY_ID", "APCA_API_SECRET_KEY")        # the ONLY names ever read from a .env file
+
+
+def load_env_file(paths=None, verbose=True) -> list[str]:
+    """Load APCA_API_KEY_ID / APCA_API_SECRET_KEY from a local, gitignored `.env` into os.environ, for a command line
+    run. An environment variable that is already set wins (never overridden). Only those two names are read; every
+    other line is ignored. Lines look like KEY=value, `export KEY=value`, with optional quotes; `#` starts a comment.
+    Searches ./.env, then the repo root, then strategy_b/. Returns the NAMES it set, never the values, and never
+    prints a value. Called from the scripts' __main__ blocks only, so tests and library imports never pick up a real
+    .env on a developer's machine."""
+    here = os.path.dirname(os.path.abspath(__file__))
+    cands = paths if paths is not None else [os.path.join(os.getcwd(), ".env"),
+                                             os.path.join(os.path.dirname(here), ".env"), os.path.join(here, ".env")]
+    loaded: list[str] = []
+    for p in cands:
+        if not os.path.isfile(p):
+            continue
+        try:
+            lines = open(p, encoding="utf-8-sig").read().splitlines()
+        except OSError:
+            continue
+        got = []
+        for ln in lines:
+            ln = ln.strip()
+            if not ln or ln.startswith("#"):
+                continue
+            if ln.startswith("export "):
+                ln = ln[7:].lstrip()
+            name, sep, val = ln.partition("=")
+            name, val = name.strip(), val.strip()
+            if not sep or name not in ENV_KEY_NAMES:
+                continue
+            if len(val) >= 2 and val[0] == val[-1] and val[0] in "\"'":
+                val = val[1:-1]
+            if val and not os.environ.get(name):
+                os.environ[name] = val
+                got.append(name)
+        if got and verbose:
+            print(f"keys: loaded {', '.join(got)} from {p} (values not shown)")
+        loaded += got
+        if all(os.environ.get(n) for n in ENV_KEY_NAMES):
+            break
+    return loaded
 
 
 # ----------------------------------------------------------------------------- HTTP client
@@ -531,6 +583,89 @@ def stage_quotes(client, data_dir, trades_csv, window_s=10, sample=None, seed=7,
     return out_path
 
 
+TQ_COLS = ["day", "ticker", "minute", "side", "trigger", "status", "first_print", "ts_utc", "bid", "ask",
+           "quote_ts", "quote_age_ms", "n_quotes"]
+TICK_USD = 0.01
+
+
+def first_print_through(prices, side: int, trigger: float) -> int | None:
+    """Index of the first print at least 1 tick THROUGH the trigger (>= trigger + 1 tick for a long, <= trigger - 1
+    tick for a short): the print that turns a buy/sell stop order into a marketable order. None if there is none."""
+    p = np.asarray(prices, dtype=float)
+    hit = np.nonzero(side * (p - trigger) >= TICK_USD - 1e-9)[0]
+    return int(hit[0]) if hit.size else None
+
+
+def prevailing_quote(quotes: list[dict], ts: "pd.Timestamp") -> dict | None:
+    """The NBBO a marketable order at `ts` meets: the LAST two-sided quote at or before ts (age >= 0). If none exists
+    in the window, the first two-sided quote after it (age < 0, flagged). One-sided, locked and crossed quotes are
+    dropped, as in quote_spreads(). Returns dict(bid, ask, quote_ts, age_ms, n_quotes) or None."""
+    good = []
+    for q in quotes:
+        bp, ap_ = float(q.get("bp", 0) or 0), float(q.get("ap", 0) or 0)
+        if bp > 0 and ap_ > bp and q.get("t"):
+            t = pd.Timestamp(q["t"])
+            t = t.tz_convert("UTC") if t.tzinfo else t.tz_localize("UTC")
+            good.append((t, bp, ap_))
+    if not good:
+        return None
+    good.sort(key=lambda z: z[0])
+    before = [z for z in good if z[0] <= ts]
+    t, bp, ap_ = before[-1] if before else good[0]
+    return dict(bid=bp, ask=ap_, quote_ts=t.strftime("%Y-%m-%dT%H:%M:%S.%fZ"),
+                age_ms=float((ts - t).total_seconds() * 1000), n_quotes=len(good))
+
+
+def stage_trigger_quotes(client, data_dir, sample_csv, pre_s=5.0, post_s=1.0, open_holdout=False):
+    """For every row of a blinded sample: the first print through the trigger (from data/ticks.csv) and the NBBO
+    prevailing at its timestamp -> data/trigger_quotes.csv. One small request per entry (symbol, [ts-pre, ts+post])."""
+    s = pd.read_csv(sample_csv, dtype={"ticker": str})
+    if not open_holdout and (s["day"] >= "2024-01-01").any():
+        sys.exit("HOLDOUT GUARD: the sample has 2024+ days.")
+    need = s[["day", "ticker", "entry_t", "side", "trigger"]].drop_duplicates(["day", "ticker", "entry_t"])
+    ticks_path = os.path.join(data_dir, "ticks.csv")
+    if not os.path.exists(ticks_path):
+        sys.exit(f"{ticks_path} missing: run `fetch_b_data.py ticks --trades {sample_csv}` first")
+    ticks = pd.read_csv(ticks_path, dtype={"ticker": str}).sort_values(["day", "ticker", "minute", "seq"])
+    by_key = {k: g for k, g in ticks.groupby(["day", "ticker", "minute"])}
+    out_path = os.path.join(data_dir, "trigger_quotes.csv")
+    old = pd.read_csv(out_path, dtype={"ticker": str}) if os.path.exists(out_path) else pd.DataFrame(columns=TQ_COLS)
+    have = set(zip(old["day"], old["ticker"], old["minute"].astype(int)))
+    fmt = lambda t: t.strftime("%Y-%m-%dT%H:%M:%S.%f") + "Z"          # noqa: E731 (RFC 3339, microseconds)
+    rows = []
+    for r in need.itertuples(index=False):
+        minute = int(r.entry_t)
+        if (r.day, r.ticker, minute) in have:
+            continue
+        base = dict(day=r.day, ticker=r.ticker, minute=minute, side=int(r.side), trigger=float(r.trigger))
+        g = by_key.get((r.day, r.ticker, minute))
+        i = first_print_through(g["price"], int(r.side), float(r.trigger)) if g is not None and len(g) else None
+        if i is None:
+            rows.append({**base, "status": "no_ticks" if g is None or not len(g) else "no_trigger_print"})
+            continue
+        ts = pd.Timestamp(g["ts_utc"].iloc[i])
+        ts = ts.tz_convert("UTC") if ts.tzinfo else ts.tz_localize("UTC")
+        quotes: list[dict] = []
+        for page in client.paged(DATA_URL, "/v2/stocks/quotes",
+                                 dict(symbols=r.ticker, start=fmt(ts - pd.Timedelta(seconds=pre_s)),
+                                      end=fmt(ts + pd.Timedelta(seconds=post_s)), limit=10000, feed="sip", sort="asc"),
+                                 "quotes"):
+            quotes += page.get(r.ticker, [])
+        q = prevailing_quote(quotes, ts)
+        row = {**base, "first_print": float(g["price"].iloc[i]), "ts_utc": ts.strftime("%Y-%m-%dT%H:%M:%S.%fZ")}
+        if q is None:
+            rows.append({**row, "status": "no_quote", "n_quotes": 0})
+        else:
+            rows.append({**row, "status": "ok" if q["age_ms"] >= 0 else "quote_after_print", "bid": q["bid"],
+                         "ask": q["ask"], "quote_ts": q["quote_ts"], "quote_age_ms": q["age_ms"], "n_quotes": q["n_quotes"]})
+    new = pd.DataFrame(rows, columns=TQ_COLS)
+    allq = pd.concat([x for x in (old, new) if len(x)], ignore_index=True) if len(old) or len(new) else new
+    atomic_csv(allq.sort_values(["day", "ticker", "minute"]) if len(allq) else allq, out_path)
+    st = new["status"].value_counts().to_dict() if len(new) else {}
+    print(f"trigger_quotes: {len(need)} entries, {len(new)} new rows {st} -> {out_path}")
+    return out_path
+
+
 def identity_breaks(d: pd.DataFrame, jump: float = 3.0, gap_days: int = 30, gap_move: float = 0.5) -> pd.DataFrame:
     """Likely ticker reuse / identity breaks in the raw daily bars (known open issue: today's symbol mapping can
     glue two companies together). Per ticker, in date order, after undoing a split on its ex-date:
@@ -617,11 +752,12 @@ def stage_validate(data_dir, max_bad_share=0.01):
 def main(argv=None, client=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("stage", choices=["probe", "assets", "daily", "opening", "fullday", "validate", "ticks",
-                                          "quotes"])
+                                          "quotes", "trigger_quotes"])
     ap.add_argument("--data", default="data")
     ap.add_argument("--start", default="2015-11-01")
     ap.add_argument("--end", default="2023-12-31")
-    ap.add_argument("--trades", help="trades.csv of a b_mvb run (for `ticks` and `quotes`)")
+    ap.add_argument("--trades", help="trades.csv of a b_mvb run (for `ticks` and `quotes`), or the blinded "
+                                                 "m1b_sample.csv (for `ticks` and `trigger_quotes`)")
     ap.add_argument("--window-s", type=int, default=10, help="quotes: seconds from the start of each minute")
     ap.add_argument("--sample", type=int, default=None, help="quotes: seeded sample of N trades")
     ap.add_argument("--top", type=int, default=100)
@@ -656,7 +792,12 @@ def main(argv=None, client=None):
             sys.exit("--trades runs/<run>/trades.csv required")
         return stage_quotes(client, a.data, a.trades, window_s=a.window_s, sample=a.sample,
                             open_holdout=a.open_holdout)
+    if a.stage == "trigger_quotes":
+        if not a.trades:
+            sys.exit("--trades data/m1b_sample.csv required (the blinded sample from m1b_sample.py)")
+        return stage_trigger_quotes(client, a.data, a.trades, open_holdout=a.open_holdout)
 
 
 if __name__ == "__main__":
+    load_env_file()
     main()

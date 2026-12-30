@@ -159,3 +159,20 @@ def test_fuzz_engine_equals_independent_checker(mode):
     assert reasons.get("stop_gap", 0) + reasons.get("stop_same_bar", 0) > 0, (mode, reasons)       # and the hard ones
     if "time_stop" in mode or mode.startswith("wide"):
         assert reasons.get("time_stop", 0) > 0, (mode, reasons)
+
+
+@pytest.mark.parametrize("trigger", [1.12, 1.37, 16.01, 16.03, 73.57])
+def test_checker_and_engine_both_enter_on_an_exact_one_cent_cross(trigger):
+    """R10: a high exactly one cent above the OR high must trigger, in the independent checker AND in the engine."""
+    or_bars = {"09:30": (trigger - 0.12, trigger - 0.05, trigger - 0.14, trigger - 0.08), "09:31": (trigger - 0.08, trigger - 0.02, trigger - 0.09, trigger - 0.04),
+               "09:32": (trigger - 0.04, trigger, trigger - 0.06, trigger - 0.03), "09:33": (trigger - 0.03, trigger - 0.01, trigger - 0.05, trigger - 0.02),
+               "09:34": (trigger - 0.02, trigger - 0.01, trigger - 0.04, trigger - 0.01)}
+    flat = (trigger - 0.01,) * 4
+    over = {"09:35": (trigger - 0.01, round(trigger + 0.01, 2), trigger - 0.02, trigger), "15:58": (trigger + 0.5,) * 4}
+    day = day_bars(over, flat=flat, or_bars={k: tuple(round(x, 2) for x in v) for k, v in or_bars.items()})
+    ind = V.independent_trade(day, trigger * 0.5, **ZERO)
+    assert ind["reason"] != "no_trigger" and ind["entry_t"] == 575, (trigger, ind)
+    eng = B.simulate_trade(day.rename(columns={"t": "tmin"}), 1, float(day[(day.t >= 570) & (day.t < 575)].h.max()),
+                           trigger * 0.5, B.replace(B.Knobs(), commission_ps=0.0, half_spread_bp=0.0, slip_ticks=0.0, slip_bp=0.0),
+                           575, 958, 0.0)
+    assert eng.filled and eng.entry_t == 575

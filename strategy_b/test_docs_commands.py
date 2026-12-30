@@ -54,8 +54,9 @@ def check_command(rel, script, rest):
     for flag in FLAG.findall(rest):
         assert flag in h, f"{rel}: `python {script} ... {flag}` is not a flag of {script} (see its --help)"
     if script == "fetch_b_data.py":
-        m = re.search(r"\{([a-z,]+)\}", h)
+        m = re.search(r"\{([a-z_,]+)\}", h)
         stages = set(m.group(1).split(",")) if m else set()
+        assert stages, f"could not read the stage list from fetch_b_data.py --help"   # never check against an empty list
         first = rest.split()[0] if rest.split() else ""
         if first and not first.startswith("-") and not first.startswith("<") and first not in ("|",):
             assert first in stages, f"{rel}: fetch_b_data.py stage `{first}` is not one of {sorted(stages)}"

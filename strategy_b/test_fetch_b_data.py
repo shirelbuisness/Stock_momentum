@@ -269,3 +269,46 @@ def test_validate_writes_identity_warnings_and_does_not_gate(downloaded, tmp_pat
     F.main(["validate", "--data", str(bad)])                                          # WARN only: still passes
     rep = pd.read_csv(bad / "validation.csv")
     assert (rep["file"] == "identity").sum() == 1 and t in rep.loc[rep["file"] == "identity", "problem"].iloc[0]
+
+
+# ------------------------------------------------------------------ keys from a local .env (command-line runs only)
+def test_env_file_loads_only_the_two_alpaca_names_and_never_shows_values(tmp_path, monkeypatch, capsys):
+    monkeypatch.delenv("APCA_API_KEY_ID", raising=False)
+    monkeypatch.delenv("APCA_API_SECRET_KEY", raising=False)
+    monkeypatch.delenv("SOME_OTHER_SECRET", raising=False)
+    f = tmp_path / ".env"
+    f.write_text("# comment\r\n\r\nexport APCA_API_KEY_ID = \"PKTESTKEY123\"\r\nAPCA_API_SECRET_KEY='sEcReT/value+x'\r\n"
+                 "SOME_OTHER_SECRET=nope\nAPCA_API_BASE=ignored\nNOEQUALSLINE\n", encoding="utf-8")
+    got = F.load_env_file([str(f)])
+    out = capsys.readouterr().out
+    assert got == ["APCA_API_KEY_ID", "APCA_API_SECRET_KEY"]
+    assert os.environ["APCA_API_KEY_ID"] == "PKTESTKEY123" and os.environ["APCA_API_SECRET_KEY"] == "sEcReT/value+x"
+    assert "SOME_OTHER_SECRET" not in os.environ and "APCA_API_BASE" not in os.environ
+    assert "PKTESTKEY123" not in out and "sEcReT" not in out and "values not shown" in out
+
+
+def test_env_file_never_overrides_the_environment_and_handles_missing_files(tmp_path, monkeypatch):
+    monkeypatch.setenv("APCA_API_KEY_ID", "FROM_SHELL")
+    monkeypatch.delenv("APCA_API_SECRET_KEY", raising=False)
+    f = tmp_path / ".env"
+    f.write_text("APCA_API_KEY_ID=FROM_FILE\nAPCA_API_SECRET_KEY=SECRET_FROM_FILE\n")
+    assert F.load_env_file([str(tmp_path / "missing.env"), str(f)], verbose=False) == ["APCA_API_SECRET_KEY"]
+    assert os.environ["APCA_API_KEY_ID"] == "FROM_SHELL" and os.environ["APCA_API_SECRET_KEY"] == "SECRET_FROM_FILE"
+    assert F.load_env_file([str(tmp_path / "nope.env")], verbose=False) == []
+
+
+def test_library_code_never_reads_a_dotenv_on_its_own(tmp_path, monkeypatch):
+    # a .env in the working directory must NOT be picked up by constructing a Client or calling main() in tests:
+    # only the scripts' __main__ blocks call load_env_file()
+    monkeypatch.delenv("APCA_API_KEY_ID", raising=False)
+    monkeypatch.delenv("APCA_API_SECRET_KEY", raising=False)
+    (tmp_path / ".env").write_text("APCA_API_KEY_ID=SHOULD_NOT_LOAD\nAPCA_API_SECRET_KEY=SHOULD_NOT_LOAD\n")
+    monkeypatch.chdir(tmp_path)
+    c = F.Client()
+    assert c.key == "" and c.secret == ""
+    import inspect
+    for mod in ("fetch_b_data", "run_dev_a", "run_dev_b", "shadow_day_b", "dry_run_b"):
+        src = open(inspect.getsourcefile(__import__(mod))).read()
+        assert src.rstrip().endswith('if __name__ == "__main__":\n    ' + ("" if mod == "fetch_b_data" else "F.")
+                                     + "load_env_file()\n    main()"), mod
+        assert src.count("load_env_file(") == (2 if mod == "fetch_b_data" else 1), mod       # def + call / one call only
