@@ -18,6 +18,14 @@ export async function exportWorkspace(db: Db, userId: string, now: string) {
     task_files: await q<TaskFile>(
       'SELECT f.* FROM task_files f JOIN tasks t ON t.id = f.task_id WHERE t.user_id = ? ORDER BY f.created_at'),
     recurrence_rules: await q<RecurrenceRule>('SELECT * FROM recurrence_rules WHERE user_id = ? ORDER BY created_at'),
+    topics: await q<Record<string, unknown>>(
+      'SELECT id, course_id, title, archived, version, created_at, updated_at FROM topics WHERE user_id = ? ORDER BY created_at'),
+    topic_prerequisites: await q<Record<string, unknown>>(
+      'SELECT p.* FROM topic_prerequisites p JOIN topics t ON t.id = p.topic_id WHERE t.user_id = ?'),
+    task_topics: await q<Record<string, unknown>>(
+      'SELECT l.* FROM task_topics l JOIN topics t ON t.id = l.topic_id WHERE t.user_id = ?'),
+    topic_evidence: await q<Record<string, unknown>>(
+      'SELECT e.* FROM topic_evidence e JOIN topics t ON t.id = e.topic_id WHERE t.user_id = ? ORDER BY e.occurred_at'),
     external_links: await q<Record<string, unknown>>(
       'SELECT source, external_id, entity_type, entity_id, remote_status, first_seen_at, last_seen_at FROM external_links WHERE user_id = ?'),
   };

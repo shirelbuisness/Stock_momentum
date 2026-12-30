@@ -14,6 +14,7 @@ A personal academic planning system: courses, tasks, scheduled study sessions, r
 | Per-user calendar connections (encrypted feed URL, owner-bound) | Working with tests; the Moodle calendar export itself is **not verified on real data** |
 | Legacy-data claim (explicit, owner-only, one-time, atomic) | Working; tested with a forced mid-transaction failure |
 | "Today": quick add, suggested focus, pace needed per day, missed-session recovery, course balance | Working, rule-based and transparent |
+| Learning engine: topics, mastery, spaced review, prerequisites, focus order | API working and tested; **no screen yet** |
 | Export: full JSON backup, `.ics` calendar file | Working (standard downloads) |
 | Integration boundary (`SourceAdapter` → three-way merge) | Working, tested with hand-written fixtures |
 | Public sign-up, file storage, offline/PWA, visual design, study-availability per weekday | Not started (see "Before going public") |
@@ -92,6 +93,24 @@ Files: the server has no file storage yet. Tasks hold links. Exports are plain d
 - **Known limits of this approach.** The Workers runtime does not let code pin the IP address it connects to, so DNS answers for an allowed name are trusted as the platform gives them (no DNS-rebinding protection beyond that). The allowlist is exact-match, and because redirects are not followed, an allowed host cannot send the Worker on to a second destination. Whether the platform itself blocks requests to private address space was not verified in this environment.
 
 - **Planning.** "Suggested focus" uses ordered rules, not a score: overdue work; then deadline work by the daily amount it still needs; then undated work by priority, favouring the least-studied course. Suggestions are capped by the daily study budget minus what is already planned today.
+
+## Learning engine
+
+Only facts are stored: topics, prerequisites, task links and results (0–100). Everything else is derived on read by `src/domain/learning.ts`, so the rules, or a full scheduler such as FSRS, can replace these without a data migration.
+
+- **Mastery** is a weighted average of the last 5 results; newer results count more and self-checks count half. Below 70 is *weak*, from 70 *solid*. *Strong* needs 85 plus tests of 85 or more on two different days, so self-checks alone never reach it.
+- **Review** intervals are 1, 3, 7, 14, 30 and 60 days. An on-time result of 85+ moves to the next interval, 70–84 repeats it, below 70 restarts. Early reviews never lengthen it. A review is brought forward to the day before a linked deadline.
+- **Prerequisites** are advice, not locks. Cycles are rejected.
+- **Focus order:** topics needed by a deadline within 14 days, due reviews, other weak topics, then new topics whose prerequisites are solid. Unmet prerequisites are listed before the topic that needs them.
+
+Endpoints: `GET/POST /api/topics`, `PATCH/DELETE /api/topics/:id`, `POST /api/topics/:id/evidence`, `DELETE /api/evidence/:id`.
+
+Why these rules (thresholds and exact intervals are our own choices):
+- The best review gap grows with the time until the test: roughly 20–40% of a one-week delay, 5–10% of a one-year delay ([Cepeda et al. 2008](https://pubmed.ncbi.nlm.nih.gov/19076480/)).
+- Repeated retrieval over several sessions raised course exam scores by about a letter grade ([summary of Rawson, Dunlosky & Sciartelli 2013](https://www.retrievalpractice.org/archive/2018/successive-relearning)).
+- Immediate self-judgements tend to be overconfident ([Bjork, Dunlosky & Kornell](https://bjorklab.psych.ucla.edu/wp-content/uploads/sites/13/2016/07/RBjork_Dunlosky_Kornell_2012.pdf)).
+- Khan Academy also uses a 70% line and requires later tests to reach its top level ([help page](https://support.khanacademy.org/hc/en-us/articles/115002552631)). Math Academy orders topics by a prerequisite graph ([how it works](https://mathacademy.com/how-it-works)).
+- [FSRS](https://expertium.github.io/Algorithm.html) models single flashcards; a course topic is broader, so it is not used here.
 
 ### Before going public
 

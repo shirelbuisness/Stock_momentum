@@ -2,6 +2,9 @@ import type { Db } from '../db';
 import { ValidationError } from '../domain/validate';
 import { createCourse, deleteCourse, listCourses, parseCourseInput, updateCourse } from '../repo/courses';
 import { exportCalendar, exportWorkspace } from '../repo/export';
+import {
+  addEvidence, createTopics, deleteEvidence, deleteTopic, getLearning, parseEvidence, parseNewTopics, parseTopicPatch, updateTopic,
+} from '../repo/learning';
 import { isLegacyOwner, claimLegacyRows, legacyStatus } from '../repo/ownership';
 import { getOverview } from '../repo/overview';
 import { createRule, deleteRule, listRules, materializeAll, parseRuleInput, updateRule } from '../repo/recurrences';
@@ -114,6 +117,16 @@ route('PATCH', '/api/recurrences/:id', async (c, r, p) => {
   return updateRule(c.db, uid(c), p.id!, parseRuleInput(b, true), requireVersion(b), c.now());
 });
 route('DELETE', '/api/recurrences/:id', async (c, _r, p) => { await deleteRule(c.db, uid(c), p.id!, c.now()); return { ok: true }; });
+
+route('GET', '/api/topics', (c) => getLearning(c.db, uid(c), c.now(), tz(c)));
+route('POST', '/api/topics', async (c, r) => createTopics(c.db, uid(c), parseNewTopics(await body(r)), c.now()));
+route('PATCH', '/api/topics/:id', async (c, r, p) => {
+  const b = await body(r);
+  return updateTopic(c.db, uid(c), p.id!, parseTopicPatch(b), requireVersion(b), c.now());
+});
+route('DELETE', '/api/topics/:id', async (c, _r, p) => { await deleteTopic(c.db, uid(c), p.id!); return { ok: true }; });
+route('POST', '/api/topics/:id/evidence', async (c, r, p) => addEvidence(c.db, uid(c), p.id!, parseEvidence(await body(r), c.now()), c.now()));
+route('DELETE', '/api/evidence/:id', async (c, _r, p) => { await deleteEvidence(c.db, uid(c), p.id!); return { ok: true }; });
 
 route('GET', '/api/integrations', (c) => listIntegrations(c.db, uid(c)));
 route('POST', '/api/integrations', async (c, r) => createIntegration(c.db, c.ring, uid(c), parseIntegrationInput(await body(r), false, c.icalAllowedHosts), c.now()));
