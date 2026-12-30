@@ -14,7 +14,7 @@ A personal academic planning system: courses, tasks, scheduled study sessions, r
 | Per-user calendar connections (encrypted feed URL, owner-bound) | Working with tests; the Moodle calendar export itself is **not verified on real data** |
 | Legacy-data claim (explicit, owner-only, one-time, atomic) | Working; tested with a forced mid-transaction failure |
 | "Today": quick add, suggested focus, pace needed per day, missed-session recovery, course balance | Working, rule-based and transparent |
-| Learning engine: topics, mastery, spaced review, prerequisites, focus order | API working and tested; **no screen yet** |
+| Learning engine: topics, mastery, spaced review, prerequisites, focus order | Working; unit, API and browser tests |
 | Export: full JSON backup, `.ics` calendar file | Working (standard downloads) |
 | Integration boundary (`SourceAdapter` → three-way merge) | Working, tested with hand-written fixtures |
 | Public sign-up, file storage, offline/PWA, visual design, study-availability per weekday | Not started (see "Before going public") |

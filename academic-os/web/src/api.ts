@@ -1,4 +1,5 @@
 import type { Course, RecurrenceRule, StudySession, SyncRun, Task, TaskFile } from '../../src/domain/types';
+import type { EvidenceKind, FocusItem, LearningTopic } from '../../src/domain/learning';
 
 export interface Progress {
   estimated: number | null; done: number; remaining: number | null;
@@ -44,6 +45,12 @@ export interface Integration {
   last_synced_at: string | null; last_status: 'ok' | 'error' | null; last_error: string | null; version: number;
 }
 export interface LegacyStatus { claimed: boolean; claimed_by: string | null; unowned: Record<string, number> }
+
+export interface TopicResult { id: string; kind: EvidenceKind; score: number; occurred_at: string; note: string | null }
+export interface TopicView extends LearningTopic {
+  course_id: string | null; version: number; task_ids: string[]; unmet: string[]; evidence: TopicResult[];
+}
+export interface Learning { today: string; topics: TopicView[]; focus: FocusItem[] }
 
 export class ApiError extends Error {
   constructor(public status: number, message: string, public field?: string) { super(message); }
@@ -102,6 +109,14 @@ export const api = {
   createRule: (b: Record<string, unknown>) => req<RecurrenceRule>('POST', '/api/recurrences', b),
   updateRule: (id: string, version: number, b: Record<string, unknown>) => req<RecurrenceRule>('PATCH', `/api/recurrences/${id}`, { ...b, version }),
   deleteRule: (id: string) => req('DELETE', `/api/recurrences/${id}`),
+  learning: () => req<Learning>('GET', '/api/topics'),
+  createTopics: (b: { course_id: string | null; titles: string[] }) => req<{ id: string }[]>('POST', '/api/topics', b),
+  updateTopic: (id: string, version: number, b: { title?: string; course_id?: string | null; archived?: boolean; requires?: string[]; task_ids?: string[] }) =>
+    req('PATCH', `/api/topics/${id}`, { ...b, version }),
+  deleteTopic: (id: string) => req('DELETE', `/api/topics/${id}`),
+  addResult: (topicId: string, b: { kind: EvidenceKind; score: number; occurred_at?: string }) =>
+    req<TopicResult>('POST', `/api/topics/${topicId}/evidence`, b),
+  deleteResult: (id: string) => req('DELETE', `/api/evidence/${id}`),
   integrations: () => req<Integration[]>('GET', '/api/integrations'),
   createIntegration: (b: { provider: 'ical_feed'; url: string; label?: string }) => req<Integration>('POST', '/api/integrations', b),
   updateIntegration: (id: string, version: number, b: { url?: string; label?: string; enabled?: boolean }) =>

@@ -70,7 +70,7 @@ describe('review schedule', () => {
 
 describe('prerequisites and focus order', () => {
   const T = (id: string, o: Partial<LearningTopic> = {}): LearningTopic => ({
-    id, title: id, requires: [], next_deadline: null, level: 'not_started', mastery: null, last_result_on: null, review_on: null, ...o,
+    id, title: id, requires: [], next_deadline: null, next_deadline_task: null, level: 'not_started', mastery: null, last_result_on: null, review_on: null, ...o,
   });
   const today = '2026-12-10';
   const order = (ts: LearningTopic[]) => learningFocus(ts, today).map((f) => [f.topic_id, f.reason]);
@@ -89,8 +89,8 @@ describe('prerequisites and focus order', () => {
     ])).toEqual([['exam', 'needed_for_deadline'], ['review', 'review_due'], ['weak', 'weak'], ['new', 'ready_to_learn']]);
   });
   it('puts an unmet prerequisite first and says what it unlocks', () => {
-    const f = learningFocus([T('eigen', { requires: ['matrix'], next_deadline: '2026-12-15' }), T('matrix')], today);
-    expect(f.map((x) => [x.topic_id, x.unlocks, x.deadline])).toEqual([['matrix', 'eigen', '2026-12-15'], ['eigen', null, '2026-12-15']]);
+    const f = learningFocus([T('eigen', { requires: ['matrix'], next_deadline: '2026-12-15', next_deadline_task: 'Exam' }), T('matrix')], today);
+    expect(f.map((x) => [x.topic_id, x.unlocks, x.deadline, x.deadline_task])).toEqual([['matrix', 'eigen', '2026-12-15', 'Exam'], ['eigen', null, '2026-12-15', 'Exam']]);
   });
   it('holds back new topics until prerequisites are solid', () => {
     const ts = (level: 'weak' | 'solid') => [T('a', { level, mastery: 60, review_on: '2027-01-01' }), T('b', { requires: ['a'] })];
@@ -133,7 +133,7 @@ describe('learning API', () => {
     expect((await a('POST', `/api/topics/${m.id}/evidence`, { kind: 'quiz', score: 90 })).status).toBe(201);
     r = (await a('GET', '/api/topics')).body;
     expect(r.topics[0]).toMatchObject({ level: 'solid', mastery: 90, review_on: '2026-12-11' });
-    expect(r.topics[1]).toMatchObject({ unmet: [], next_deadline: '2026-12-15', task_ids: [task.id] });
+    expect(r.topics[1]).toMatchObject({ unmet: [], next_deadline: '2026-12-15', next_deadline_task: 'Exam', task_ids: [task.id] });
     expect(r.focus[0].topic_id).toBe(e.id);
 
     const exp = (await a('GET', '/api/export.json')).body;

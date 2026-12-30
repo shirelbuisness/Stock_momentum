@@ -13,7 +13,7 @@ Architecture, rules and deploy steps: `academic-os/README.md`.
 |---|---|
 | Planner, per-user isolation, version conflicts, calendar import, export | Built and tested |
 | Learning engine and API (`migrations/0005_learning.sql`, `src/domain/learning.ts`, `src/repo/learning.ts`) | Built and tested; also run once on the local Workers/D1 runtime |
-| Learning screen | **Not built.** Shirel must choose a design first (project rule) |
+| Learn screen (`web/src/learning.tsx`): next step, with all topics by course behind it (Shirel's choice) | Built; checked in Chromium at 320–1366 px, including a two-device conflict |
 | Deployment | Never deployed |
 
 Check: `cd academic-os && npm ci && npm run check` → 142 tests pass, then type check, build and deploy dry run.
@@ -36,7 +36,8 @@ Shirel was told to change the password and to have the calendar link reset. Ente
 (Settings), with `ICAL_ALLOWED_HOSTS=moodle.tau.ac.il` set on the server.
 
 ## Next steps
-1. Shirel picks a learning-screen design; build it.
-2. Give her a way to open the app (run it on her computer, or a private deployment).
-3. Import her real calendar there with a new link, and fix what the real data breaks.
+1. Give her a way to open the app (run it on her computer, or a private deployment).
+2. Import her real calendar there with a new link, and fix what the real data breaks.
+3. Enter her real courses and topics (Software, Data Structures, Probability and Statistics, Genetics, Endocrinology,
+   Animal Behavior, Physiology and more; ask for the full list).
 4. Then: study depth (active/passive) and course risk alerts.

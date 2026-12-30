@@ -2,6 +2,7 @@ import { render } from 'preact';
 import { useCallback, useEffect, useState } from 'preact/hooks';
 import type { Course } from '../../src/domain/types';
 import { api, ApiError, type Me } from './api';
+import { LearnView } from './learning';
 import { CoursesView, RecurringView, SettingsView } from './settings';
 import { TaskPanel } from './task-panel';
 import { OverviewView, TasksView, WeekView } from './views';
@@ -18,10 +19,10 @@ export interface AppCtx {
   reportError: (e: unknown) => void;
 }
 
-const VIEWS = { overview: 'Today', tasks: 'Tasks', week: 'Week', courses: 'Courses', recurring: 'Recurring', settings: 'Settings' } as const;
+const VIEWS = { overview: 'Today', learn: 'Learn', tasks: 'Tasks', week: 'Week', courses: 'Courses', recurring: 'Recurring', settings: 'Settings' } as const;
 type View = keyof typeof VIEWS;
 const viewFromHash = (): View => {
-  const h = location.hash.replace('#/', '') as View;
+  const h = location.hash.replace('#/', '').split('/')[0] as View;
   return h in VIEWS ? h : 'overview';
 };
 const deviceTz = () => Intl.DateTimeFormat().resolvedOptions().timeZone;
@@ -88,6 +89,7 @@ function App() {
       )}
       <main>
         {view === 'overview' && <OverviewView ctx={ctx} />}
+        {view === 'learn' && <LearnView ctx={ctx} />}
         {view === 'tasks' && <TasksView ctx={ctx} />}
         {view === 'week' && <WeekView ctx={ctx} />}
         {view === 'courses' && <CoursesView ctx={ctx} />}

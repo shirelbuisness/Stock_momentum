@@ -88,7 +88,7 @@ async function getTopic(db: Db, userId: string, id: string): Promise<Topic> {
 }
 
 /** Active topics with derived state, and what to focus on. Topics of archived courses are left out. */
-export async function getLearning(db: Db, userId: string, now: string, tz: string): Promise<{ topics: TopicView[]; focus: FocusItem[] }> {
+export async function getLearning(db: Db, userId: string, now: string, tz: string): Promise<{ today: string; topics: TopicView[]; focus: FocusItem[] }> {
   const all = async <T>(sql: string, ...args: unknown[]) => (await db.prepare(sql).bind(...args).all<T>()).results;
   const topics = await all<Topic>(
     `SELECT t.id, t.course_id, t.title, t.archived, t.version, t.created_at, t.updated_at
@@ -99,8 +99,8 @@ export async function getLearning(db: Db, userId: string, now: string, tz: strin
      WHERE topic_id IN (${OWN}) ORDER BY occurred_at DESC, created_at DESC`, userId);
   const edges = await all<{ topic_id: string; requires_id: string }>(
     `SELECT topic_id, requires_id FROM topic_prerequisites WHERE topic_id IN (${OWN})`, userId);
-  const links = await all<{ topic_id: string; task_id: string; due_at: string | null; status: string }>(
-    `SELECT l.topic_id, l.task_id, t.due_at, t.status FROM task_topics l JOIN tasks t ON t.id = l.task_id WHERE t.user_id = ?`, userId);
+  const links = await all<{ topic_id: string; task_id: string; title: string; due_at: string | null; status: string }>(
+    `SELECT l.topic_id, l.task_id, t.title, t.due_at, t.status FROM task_topics l JOIN tasks t ON t.id = l.task_id WHERE t.user_id = ?`, userId);
 
   const group = <T extends { topic_id: string }>(rows: T[]) => {
     const m = new Map<string, T[]>();
@@ -116,19 +116,20 @@ export async function getLearning(db: Db, userId: string, now: string, tz: strin
   const views = topics.map((t): TopicView => {
     const linked = linksBy.get(t.id) ?? [];
     const next = linked.filter((l) => l.due_at && l.due_at > now && (l.status === 'todo' || l.status === 'in_progress'))
-      .map((l) => l.due_at!).sort()[0];
-    const next_deadline = next ? localDate(next, tz) : null;
+      .sort((x, y) => x.due_at!.localeCompare(y.due_at!))[0];
+    const next_deadline = next ? localDate(next.due_at!, tz) : null;
     const rows = evidenceBy.get(t.id) ?? [];
     const state = topicState(rows, tz);
     return {
       ...t, ...state, review_on: reviewBeforeDeadline(state, next_deadline), next_deadline,
+      next_deadline_task: next?.title ?? null,
       requires: (edgesBy.get(t.id) ?? []).map((e) => e.requires_id).filter((id) => active.has(id)),
       task_ids: linked.map((l) => l.task_id), unmet: [], evidence: rows,
     };
   });
   const byId = new Map<string, LearningTopic>(views.map((v) => [v.id, v]));
   for (const v of views) v.unmet = unmetPrerequisites(v, byId);
-  return { topics: views, focus: learningFocus(views, today) };
+  return { today, topics: views, focus: learningFocus(views, today) };
 }
 
 /**

@@ -74,6 +74,8 @@ export interface LearningTopic extends TopicState {
   requires: string[];
   /** Local date of the earliest upcoming deadline among linked open tasks. */
   next_deadline: string | null;
+  /** Title of the task with that deadline. */
+  next_deadline_task: string | null;
 }
 
 /** Brings a review forward to the day before the next linked deadline, if it would fall later. */
@@ -108,6 +110,7 @@ export interface FocusItem {
   title: string;
   reason: 'needed_for_deadline' | 'review_due' | 'weak' | 'ready_to_learn';
   deadline: string | null;
+  deadline_task: string | null;
   /** Set when this is a prerequisite of the topic that is actually wanted. */
   unlocks: string | null;
 }
@@ -125,28 +128,31 @@ export function learningFocus(topics: LearningTopic[], today: string, limit = 5)
   const out = new Map<string, FocusItem>();
 
   const addWithPrerequisites = (
-    t: LearningTopic, reason: FocusItem['reason'], deadline: string | null, unlocks: string | null, path: Set<string>,
+    t: LearningTopic, reason: FocusItem['reason'], wanted: LearningTopic | null, unlocks: string | null, path: Set<string>,
   ) => {
     if (path.has(t.id) || out.has(t.id)) return;
     path.add(t.id);
-    for (const id of unmetPrerequisites(t, byId)) addWithPrerequisites(byId.get(id)!, reason, deadline, t.title, path);
-    if (!out.has(t.id)) out.set(t.id, { topic_id: t.id, title: t.title, reason, deadline, unlocks });
+    for (const id of unmetPrerequisites(t, byId)) addWithPrerequisites(byId.get(id)!, reason, wanted, t.title, path);
+    if (!out.has(t.id)) out.set(t.id, {
+      topic_id: t.id, title: t.title, reason, unlocks,
+      deadline: wanted?.next_deadline ?? null, deadline_task: wanted?.next_deadline_task ?? null,
+    });
   };
 
   topics.filter((t) => !known(t) && t.next_deadline && daysBetween(today, t.next_deadline) <= DEADLINE_WINDOW_DAYS)
     .sort((a, b) => a.next_deadline!.localeCompare(b.next_deadline!) || (a.mastery ?? 0) - (b.mastery ?? 0) || a.id.localeCompare(b.id))
-    .forEach((t) => addWithPrerequisites(t, 'needed_for_deadline', t.next_deadline, null, new Set()));
+    .forEach((t) => addWithPrerequisites(t, 'needed_for_deadline', t, null, new Set()));
 
   topics.filter((t) => t.review_on && t.review_on <= today && !out.has(t.id))
     .sort((a, b) => a.review_on!.localeCompare(b.review_on!) || a.id.localeCompare(b.id))
-    .forEach((t) => out.set(t.id, { topic_id: t.id, title: t.title, reason: 'review_due', deadline: null, unlocks: null }));
+    .forEach((t) => out.set(t.id, { topic_id: t.id, title: t.title, reason: 'review_due', deadline: null, deadline_task: null, unlocks: null }));
 
   topics.filter((t) => t.level === 'weak')
     .sort((a, b) => a.mastery! - b.mastery! || a.id.localeCompare(b.id))
     .forEach((t) => addWithPrerequisites(t, 'weak', null, null, new Set()));
 
   topics.filter((t) => t.level === 'not_started' && !out.has(t.id) && !unmetPrerequisites(t, byId).length)
-    .forEach((t) => out.set(t.id, { topic_id: t.id, title: t.title, reason: 'ready_to_learn', deadline: null, unlocks: null }));
+    .forEach((t) => out.set(t.id, { topic_id: t.id, title: t.title, reason: 'ready_to_learn', deadline: null, deadline_task: null, unlocks: null }));
 
   return [...out.values()].slice(0, limit);
 }
