@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it } from 'vitest';
 import { deleteTask, updateTask } from '../src/repo/tasks';
 import { parseIcs } from '../src/sync/ical';
 import { applySnapshot, runSync } from '../src/sync/merge';
-import { MoodleIcalAdapter, eventToItem } from '../src/sync/moodle-ical';
+import { cleanTitle, MoodleIcalAdapter, eventToItem } from '../src/sync/moodle-ical';
 import type { ExternalItem, SourceSnapshot } from '../src/sync/types';
 import type { Db, DbStatement } from '../src/db';
 import { resolveUser } from '../src/repo/users';
@@ -164,5 +164,26 @@ describe('sync query budget (regression: no per-item queries)', () => {
     expect(again.c.batchStatements).toBe(2); // one bulk last_seen update for courses, one for tasks
     const seen = (await db.prepare(`SELECT COUNT(*) n FROM external_links WHERE last_seen_at = ?`).bind(T1).first<{ n: number }>())!.n;
     expect(seen).toBe(65); // 60 items + 5 courses
+  });
+});
+
+describe('real Moodle export format (synthetic content)', () => {
+  const ev = (summary: string, category = '0123456789 - מבנה - נתונים') =>
+    ({ uid: '7@moodle.example', summary, start: '2026-12-05T21:59:00.000Z', categories: [category] }) as Parameters<typeof eventToItem>[0];
+  it('splits the course number from the name but keeps the full value as identity', () => {
+    expect(eventToItem(ev('x'))!.course).toEqual({ externalId: '0123456789 - מבנה - נתונים', name: 'מבנה - נתונים', code: '0123456789' });
+    expect(eventToItem(ev('x', 'CS101 - Intro'))!.course).toEqual({ externalId: 'CS101 - Intro', name: 'CS101 - Intro', code: null });
+  });
+  it('removes Moodle wording, decodes entities once, and still recognises the type', () => {
+    expect(eventToItem(ev("יש להגיש את 'תרגיל 10'"))).toMatchObject({ title: 'תרגיל 10', type: 'assignment' });
+    expect(eventToItem(ev("יש להגיש את 'Project'"))).toMatchObject({ title: 'Project' });
+    expect(cleanTitle('נדרשת השלמה של &quot;פרק&quot; א')).toBe('"פרק" א');
+    expect(cleanTitle('A &amp;lt; B')).toBe('A &lt; B');
+    expect(cleanTitle('Lab 2 is due')).toBe('Lab 2');
+    expect(cleanTitle('Plain title')).toBe('Plain title');
+  });
+  it('keeps when a quiz closes and ignores when it opens', () => {
+    expect(eventToItem(ev('Lecture 1 Quiz opens'))).toBeNull();
+    expect(eventToItem(ev('Lecture 1 Quiz closes'))).toMatchObject({ title: 'Lecture 1 Quiz', type: 'quiz' });
   });
 });

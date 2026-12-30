@@ -6,14 +6,12 @@ import type { ExternalItem, SourceAdapter, SourceSnapshot } from './types';
 /**
  * Moodle calendar-export adapter.
  *
- * STATUS: NOT VERIFIED AGAINST REAL TAU DATA. On 2026-11-30 we verified only that
- * https://moodle.tau.ac.il/2026/calendar/export_execute.php exists and rejects a bad
- * token ("Invalid authentication"). The mapping below follows Moodle's documented export
- * format (UID = "<eventid>@<host>", CATEGORIES = course short name) and must be checked
- * with scripts/probe-moodle-ical.mjs before the cron job is enabled.
+ * Checked against a real TAU calendar export on 2026-12-30: UID = "<eventid>@<host>",
+ * CATEGORIES = "<course number> - <course name>", DTSTART = the deadline. The export has
+ * no topics, grades or files.
  *
- * The export URL embeds a per-user authtoken. It is a secret: Worker secret only,
- * never in the database, logs, errors or the frontend.
+ * The export URL embeds a per-user authtoken. It is a secret: stored only encrypted,
+ * never in logs, errors or the frontend.
  */
 
 /** Best-effort type from the event title. Moodle's iCal export carries no module type. */
@@ -26,19 +24,39 @@ export function guessType(summary: string): TaskType {
   return 'other';
 }
 
+const ENTITIES: Record<string, string> = { quot: '"', '#34': '"', '#39': "'", '#039': "'", apos: "'", lt: '<', gt: '>', nbsp: ' ', amp: '&' };
+
+/** Moodle's wording around the activity name ("X is due", "יש להגיש את 'X'"): the app shows deadlines itself. */
+const WRAPPERS = [
+  /^יש להגיש את '(.+)'$/, /^נדרשת השלמה של (.+)$/, /^תאריך הגשה (.+)$/, /^(.+) is due$/, /^(.+) closes$/,
+];
+
+/** The activity name, without Moodle's wording and with the HTML entities it leaves in titles decoded. */
+export function cleanTitle(summary: string): string {
+  const s = summary.replace(/&(quot|#0?39|#34|apos|lt|gt|nbsp|amp);/g, (_, e: string) => ENTITIES[e]!).trim();
+  for (const re of WRAPPERS) {
+    const m = re.exec(s);
+    if (m) return m[1]!.trim();
+  }
+  return s;
+}
+
 export function eventToItem(e: IcsEvent): ExternalItem | null {
   const id = e.uid.split('@')[0]?.trim();
   if (!id || !e.summary) return null;
+  // A quiz has separate "opens" and "closes" events. Opening is not a deadline.
+  if (/ opens$/.test(e.summary)) return null;
   const shortname = e.categories[0] ?? null;
+  const numbered = shortname ? /^(\d{6,})\s*-\s*(.+)$/.exec(shortname) : null;
   return {
     externalId: id,
-    title: e.summary,
+    title: cleanTitle(e.summary),
     type: guessType(e.summary),
     // Moodle puts the deadline in DTSTART (duration 0 for due dates).
     dueAt: e.start,
     url: e.url && /^https:\/\//.test(e.url) ? e.url : null,
     description: e.description ? e.description.slice(0, 5000) : null,
-    course: shortname ? { externalId: shortname, name: shortname, code: null } : null,
+    course: shortname ? { externalId: shortname, name: numbered?.[2] ?? shortname, code: numbered?.[1] ?? null } : null,
   };
 }
 

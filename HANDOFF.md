@@ -16,15 +16,17 @@ Architecture, rules and deploy steps: `academic-os/README.md`.
 | Learn screen (`web/src/learning.tsx`): next step, with all topics by course behind it (Shirel's choice) | Built; checked in Chromium at 320–1366 px, including a two-device conflict |
 | Deployment | Never deployed |
 
-Check: `cd academic-os && npm ci && npm run check` → 142 tests pass, then type check, build and deploy dry run.
+Check: `cd academic-os && npm ci && npm run check` → 145 tests pass, then type check, build and deploy dry run.
 
 ## Not verified
-- Importing a real Moodle calendar. The real export was downloaded once (valid, 65 events), but the import into the
-  app never ran. Course names, types and deadlines from real events are unchecked.
+- Moodle import on the Workers runtime. On 2026-12-30 the real TAU calendar was imported through the app's own API code
+  in Node with a temporary database (7 courses, all items). Nothing was kept, and no deployment is connected.
 - Anything on deployed Cloudflare (Access login, CPU and batch limits), real phones/tablets, Safari, Firefox.
 - The learning thresholds and intervals. They are product choices informed by research, not fitted to data.
 
 ## Known gaps
+- Late-submission boxes in Moodle arrive as ordinary assignments and inflate the workload until cancelled by hand.
+- The calendar had no exam dates; exams must be added by hand.
 - Topics are typed or pasted in by hand. The Moodle calendar has no topics and no grades.
 - Learning focus is a separate list; it does not use up the daily study budget in `suggestToday`.
 - Mastery does not fade with time; an overdue review shows up in the focus list instead.

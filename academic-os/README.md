@@ -2,7 +2,7 @@
 
 A personal academic planning system: courses, tasks, scheduled study sessions, recurring study, workload and deadlines. It is built so that Moodle data can flow in later without changing the manual planning system.
 
-> **Moodle is not connected.** Access with a real account has not been proven yet. See [docs/moodle-feasibility.md](docs/moodle-feasibility.md).
+> **Moodle:** a real TAU calendar export imports correctly (checked locally on 2026-12-30). It carries courses and deadlines only: no topics, grades or files. No running deployment is connected yet. Background: [docs/moodle-feasibility.md](docs/moodle-feasibility.md).
 
 ## Status
 
@@ -11,7 +11,7 @@ A personal academic planning system: courses, tasks, scheduled study sessions, r
 | Courses (manual, any institution or none), tasks, sessions, recurrence | Working; unit, API and browser tests |
 | Per-user workspaces (owner on every row, enforced in every query) | Working; cross-user isolation tests |
 | Optimistic concurrency (version on every mutable record; stale writes get 409) | Working; multi-device regression tests and a browser conflict check |
-| Per-user calendar connections (encrypted feed URL, owner-bound) | Working with tests; the Moodle calendar export itself is **not verified on real data** |
+| Per-user calendar connections (encrypted feed URL, owner-bound) | Working with tests; a real TAU export was imported locally |
 | Legacy-data claim (explicit, owner-only, one-time, atomic) | Working; tested with a forced mid-transaction failure |
 | "Today": quick add, suggested focus, pace needed per day, missed-session recovery, course balance | Working, rule-based and transparent |
 | Learning engine: topics, mastery, spaced review, prerequisites, focus order | Working; unit, API and browser tests |
