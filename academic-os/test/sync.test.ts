@@ -141,7 +141,9 @@ describe('iCalendar parsing (generic RFC 5545 fixture)', () => {
     const secretUrl = 'https://moodle.example/calendar/export_execute.php?userid=1&authtoken=SECRET';
     const opts = (fetchFn: typeof fetch) => ({ allowedHosts: ['moodle.example'], fetchFn });
     const a = new MoodleIcalAdapter('s', secretUrl, 'Asia/Jerusalem', opts(async () => new Response('Invalid authentication', { status: 200 })));
-    await expect(a.fetchSnapshot(new Date(T0))).rejects.toThrow('feed_not_calendar');
+    await expect(a.fetchSnapshot(new Date(T0))).rejects.toThrow('feed_link_rejected');
+    const html = new MoodleIcalAdapter('s', secretUrl, 'Asia/Jerusalem', opts(async () => new Response('<html>login</html>', { status: 200 })));
+    await expect(html.fetchSnapshot(new Date(T0))).rejects.toThrow('feed_not_calendar');
     const b = new MoodleIcalAdapter('s', secretUrl, 'Asia/Jerusalem', opts(async () => { throw new Error(`failed ${secretUrl}`); }));
     const err = await b.fetchSnapshot(new Date(T0)).catch((e: Error) => e.message);
     expect(err).toBe('feed_unreachable');
@@ -170,8 +172,8 @@ describe('sync query budget (regression: no per-item queries)', () => {
 describe('real Moodle export format (synthetic content)', () => {
   const ev = (summary: string, category = '0123456789 - מבנה - נתונים') =>
     ({ uid: '7@moodle.example', summary, start: '2026-12-05T21:59:00.000Z', categories: [category] }) as Parameters<typeof eventToItem>[0];
-  it('splits the course number from the name but keeps the full value as identity', () => {
-    expect(eventToItem(ev('x'))!.course).toEqual({ externalId: '0123456789 - מבנה - נתונים', name: 'מבנה - נתונים', code: '0123456789' });
+  it('splits the course number from the name and uses the number as identity', () => {
+    expect(eventToItem(ev('x'))!.course).toEqual({ externalId: '0123456789', name: 'מבנה - נתונים', code: '0123456789' });
     expect(eventToItem(ev('x', 'CS101 - Intro'))!.course).toEqual({ externalId: 'CS101 - Intro', name: 'CS101 - Intro', code: null });
   });
   it('removes Moodle wording, decodes entities once, and still recognises the type', () => {

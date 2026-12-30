@@ -18,7 +18,8 @@ export interface ExternalItem {
   externalId: string;
   title: string;
   type: TaskType;
-  dueAt: string | null;
+  /** null = the source says there is no deadline; undefined = it sent one that could not be read. */
+  dueAt: string | null | undefined;
   url: string | null;
   description: string | null;
   course: ExternalCourse | null;

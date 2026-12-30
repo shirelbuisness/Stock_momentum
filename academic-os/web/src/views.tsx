@@ -142,7 +142,7 @@ export function OverviewView({ ctx }: { ctx: AppCtx }) {
               <ul class="tasks">{o.buckets[k].map((t) => <TaskLine key={t.id} t={t} ctx={ctx} />)}</ul>
             </div>
           ))}
-          {w.open_tasks === 0 && <p class="muted">No open tasks. Add one above.</p>}
+          {BUCKETS.every(([k]) => !o.buckets[k].length) && <p class="muted">No open tasks. Add one above.</p>}
         </section>
         <section>
           {o.courses.length > 0 && <CourseBalanceTable o={o} ctx={ctx} />}

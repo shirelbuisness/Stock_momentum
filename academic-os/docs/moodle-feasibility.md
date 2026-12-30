@@ -2,6 +2,8 @@
 
 Probed 2026-11-30 from a cloud container with **no account**: anonymous requests only, no login attempted, nothing bypassed. **Nothing here proves what an authenticated student can do.** Every authenticated capability is still [U].
 
+> **Update 2026-12-30:** a real TAU export was imported locally: 7 courses and 56 tasks. `CATEGORIES` holds the course number and name. It had no exam dates, grades, topics or files, and three courses were absent. Statements below that the export is unverified are out of date; the rest stands. Connecting it: [deploy.md](deploy.md).
+
 Legend: **[V]** verified on TAU · **[D]** documented by Moodle, not verified on TAU · **[A]** needs a TAU admin to change · **[U]** needs a test with your account
 
 ## Findings

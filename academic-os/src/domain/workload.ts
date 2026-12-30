@@ -41,6 +41,25 @@ export function taskProgress(
   return { estimated: est, done, remaining, scheduled, unscheduled, overdueSessions };
 }
 
+/** Moodle boxes that only accept an assignment after its deadline ("תיבת הגשה למאחרים - תרגיל 1"). */
+export function isLateSubmissionBox(title: string): boolean {
+  return /למאחרים|תיבת מאחרים|הגש(ה|ות)\s+(מאוחר(ת|ות)|באיחור)|\blate[\s-]+(submissions?|hand-?ins?)\b/i.test(title);
+}
+
+/**
+ * Does an open task add to the workload? Everything does, except imported items that are
+ * probably not work: late-submission boxes, and items the source no longer lists. They
+ * stay visible, and count as soon as the student does something with them (sets an
+ * estimate, starts, or plans or records a session) or renames the box.
+ */
+export function countsAsWork(
+  task: Pick<Task, 'title' | 'source' | 'status' | 'estimated_minutes'>, progress: TaskProgress, missingAtSource: boolean,
+): boolean {
+  if (task.source !== 'moodle' || !(missingAtSource || isLateSubmissionBox(task.title))) return true;
+  return task.status === 'in_progress' || task.estimated_minutes !== null
+    || progress.done > 0 || progress.scheduled > 0 || progress.overdueSessions > 0;
+}
+
 export type DueBucket = 'overdue' | 'today' | 'week' | 'later' | 'none';
 
 /** Buckets by local date; `todayLocal` and `dueLocal` are YYYY-MM-DD in the user's timezone. */

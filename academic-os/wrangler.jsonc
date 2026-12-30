@@ -3,7 +3,9 @@
   "name": "academic-os",
   "main": "src/worker/index.ts",
   "compatibility_date": "2026-11-01",
+  // No public address until you choose one: see docs/deploy.md.
   "workers_dev": false,
+  "preview_urls": false,
   "assets": {
     "directory": "./dist",
     "binding": "ASSETS",
@@ -23,11 +25,13 @@
   "triggers": { "crons": ["17 */6 * * *"] },
   "vars": {
     // Default timezone for new users; each user's own setting (Settings) overrides it.
-    "TIMEZONE": "UTC"
-    // ACCESS_TEAM_DOMAIN, ACCESS_AUD, ALLOWED_EMAILS: set in the dashboard or here after creating the Access app.
-    // Per-user connections are created in Settings. Secrets (never commit them):
+    "TIMEZONE": "Asia/Jerusalem",
+    // Exact calendar host names users may connect, comma-separated. Empty = no feeds.
+    // This only permits the host; each user connects their own link in Settings.
+    "ICAL_ALLOWED_HOSTS": "moodle.tau.ac.il"
+    // Secrets, never committed (a plain dashboard variable would be removed by the next deploy):
+    //   wrangler secret put ACCESS_TEAM_DOMAIN / ACCESS_AUD / ALLOWED_EMAILS   (the API returns 503 without them)
     //   wrangler secret put INTEGRATION_KEY     (base64 of 32 random bytes)
     //   LEGACY_OWNER_EMAIL: optional, the one identity that may claim pre-multi-user rows.
-    //   ICAL_ALLOWED_HOSTS: exact calendar host names users may connect (e.g. "calendar.example.edu"). Unset = no feeds.
   }
 }

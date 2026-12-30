@@ -36,16 +36,18 @@ test/         vitest; real migrations on node:sqlite through a D1-shaped adapter
 Key rules:
 - **Task ≠ session.** A task has an estimate. Sessions are time blocks for doing it. Remaining effort = estimate − done sessions (actual minutes if recorded), and unscheduled = remaining − future planned sessions. Completing a task skips its future planned sessions.
 - **Recurrence** creates real, individual task rows (plus a planned session when a time is set) only 21 days ahead. It never backfills the past and is idempotent through a unique `(rule, date)` index. Editing or deleting a rule regenerates or removes only occurrences you have not touched.
-- **Sync ownership.** The source (a calendar feed) owns title, type, deadline, link, description and course. You own status, priority, estimate, notes, sessions and files. Each Moodle-owned field gets a three-way merge: if you didn't change it, it follows Moodle; if you did, your value stays and a conflict is recorded. Items missing upstream are flagged, never deleted. Tasks you delete are never resurrected.
+- **Sync ownership.** The source (a calendar feed) owns title, type, deadline, link, description and course. You own status, priority, estimate, notes, sessions and files. Each Moodle-owned field gets a three-way merge: if you didn't change it, it follows Moodle; if you did, your value stays and a conflict is recorded. Items missing upstream are flagged, never deleted. An edit you save while an import is running is kept, and the import merges on its next run. Tasks you delete are never resurrected.
+- **What counts as work.** Imported late-submission boxes ("תיבת הגשה למאחרים") and items Moodle no longer lists stay visible, but add nothing to the workload, suggestions or course balance until you use them: set an estimate, start, plan a session, or rename the box. The rule is derived on read (`countsAsWork`).
+- **Exams.** The Moodle calendar had no exam dates. `POST /api/exams` takes a course, a local date and optionally a time, title, estimate and topics. It creates an exam-preparation task linked to the chosen topics, or to all topics in the course. On screen, use "+ Task" with type Exam prep; that does not link topics by itself.
 - Times are stored as UTC instants. Recurrence and "today" use local dates in each user's own timezone, so DST is handled.
 
 ### Why Cloudflare
 
-The background job is tiny: a few HTTP fetches and a few hundred rows per day. Free-tier limits below are taken from Cloudflare's documentation and **were not re-checked today**; confirm them on the pricing pages before relying on them.
+The background job is tiny: a few HTTP fetches and a few hundred rows per day. The Workers, D1 and Access sign-up facts below were checked in Cloudflare's documentation on 2026-12-30; the R2 limits and the Access user count were not.
 - Workers Free: 100k requests/day, 10 ms CPU per invocation, 5 cron triggers per account. Static asset requests are free.
 - D1 Free: 5M rows read/day, 100k rows written/day, 5 GB total storage. Time Travel gives point-in-time restore for 7 days.
 - R2 (only for files, later): 10 GB-month storage free and no egress fees, but a payment method is required to enable it.
-- Access (Zero Trust Free): up to 50 users. Sign-up may ask for a payment method.
+- Access (Zero Trust Free): up to 50 users. Sign-up asks for payment details even on the free plan, without charging.
 
 Expected cost for one student: **$0/month**. Alternatives considered:
 - Supabase Free pauses inactive projects, which breaks unattended sync.
@@ -64,13 +66,11 @@ npm run check                           # typecheck + tests + build + deploy dry
 
 ## Deploy (when you decide to)
 
-1. Run `npx wrangler login`, then `npx wrangler d1 create academic-os`, and put the printed id into `wrangler.jsonc`.
-2. Run `npm run db:migrate:remote`, then `npm run deploy`.
-3. In Cloudflare Zero Trust, create a self-hosted Access application for the Worker's custom domain, with a policy that allows only your e-mail. Put its AUD tag and team domain into `ACCESS_AUD` and `ACCESS_TEAM_DOMAIN` and your address into `ALLOWED_EMAILS` (Worker variables). All three are required: without them, the API returns 503. `workers_dev` is off, so the only route in is the Access-protected one.
-4. Create the integration key: `openssl rand -base64 32 | npx wrangler secret put INTEGRATION_KEY`. Without it, calendar connections are unavailable (nothing is stored in clear).
-   **Calendar feeds are off until you set `ICAL_ALLOWED_HOSTS`** (a comma-separated list of exact host names, for example `calendar.example.edu`). Feeds can only point to listed hosts, and the list is checked again before every request. This is a deliberate fail-closed default: the Worker must not fetch arbitrary URLs for authenticated users.
-5. Optional, to restore data from before accounts existed: set `LEGACY_OWNER_EMAIL` to your address, sign in, then use Settings → "Claim unowned data" once.
-7. Backups: D1 Time Travel, plus `npx wrangler d1 export academic-os --remote --output backup.sql` whenever you want an offline copy.
+Nothing is deployed. The step-by-step guide is [docs/deploy.md](docs/deploy.md): address, sign-in, secrets, checks, connecting the calendar, errors, rollback and backups.
+
+- The API returns 503 until `ACCESS_TEAM_DOMAIN`, `ACCESS_AUD` and `ALLOWED_EMAILS` are set, and the app has no public address until you choose one.
+- Calendar connections need `INTEGRATION_KEY`. Feeds may only point to hosts in `ICAL_ALLOWED_HOSTS` (now `moodle.tau.ac.il`); this is checked again before every request.
+- Optional, to restore data from before accounts existed: set `LEGACY_OWNER_EMAIL` to your address, sign in, then use Settings → "Claim unowned data" once.
 
 ## Devices
 
@@ -89,7 +89,7 @@ Files: the server has no file storage yet. Tasks hold links. Exports are plain d
 - **Ownership.** Every row belongs to one user. Every query filters by owner, and child rows (sessions, files) are reached only through a task that was verified as the caller's. A request without a valid identity never reaches the data layer (`authenticate` fails closed: 401/403/503).
 - **Legacy rows.** Rows created before accounts have no owner and are invisible to everyone. Signing in never assigns them. Only `LEGACY_OWNER_EMAIL` can claim them, once (a single-row claim table), in one transaction that rolls back on any failure.
 - **Concurrency.** Every mutable record carries a `version`. Updates must send the version they read. A stale update gets `409` with the current record and changes nothing; a missing version gets `428`. Side effects (for example, skipping sessions when a task is completed) are guarded by the same version check. Calendar imports bump the version, so an open editor sees the change instead of overwriting it.
-- **Calendar feeds (outbound fetch).** A feed URL must be `https`, have no credentials and no explicit port, name a public host (no IP literal, no single-label or localhost name), and its host must be in `ICAL_ALLOWED_HOSTS`. The check runs on input and again before every request. Redirects are not followed. Each request has a 10 s timeout, the body is capped at 2 MiB (streamed, cut off at the cap), and an import is refused above 500 events. Errors are reported as fixed codes (`feed_unreachable`, `feed_redirect`, `feed_not_calendar`, …). No URL and no response text is stored, logged, or returned. A run holds a per-integration lease (5 min, expires on its own), and a manual "Sync now" is refused within 5 minutes of the last sync. The URL is sealed with AES-256-GCM under `INTEGRATION_KEY` and bound to its owner and row, so a copied ciphertext fails to open.
+- **Calendar feeds (outbound fetch).** A feed URL must be `https`, have no credentials and no explicit port, name a public host (no IP literal, no single-label or localhost name), and its host must be in `ICAL_ALLOWED_HOSTS`. The check runs on input and again before every request. Redirects are not followed. Each request has a 10 s timeout, the body is capped at 2 MiB (streamed, cut off at the cap), and an import is refused above 500 events. Errors are reported as fixed codes (listed in [docs/deploy.md](docs/deploy.md)). A download that was cut off, or a calendar that suddenly lost everything (3 or more upcoming items), is refused rather than read as deletions. No URL and no response text is stored, logged, or returned. A run holds a per-integration lease (5 min, expires on its own), and a manual "Sync now" is refused within 5 minutes of the last sync. The URL is sealed with AES-256-GCM under `INTEGRATION_KEY` and bound to its owner and row, so a copied ciphertext fails to open.
 - **Known limits of this approach.** The Workers runtime does not let code pin the IP address it connects to, so DNS answers for an allowed name are trusted as the platform gives them (no DNS-rebinding protection beyond that). The allowlist is exact-match, and because redirects are not followed, an allowed host cannot send the Worker on to a second destination. Whether the platform itself blocks requests to private address space was not verified in this environment.
 
 - **Planning.** "Suggested focus" uses ordered rules, not a score: overdue work; then deadline work by the daily amount it still needs; then undated work by priority, favouring the least-studied course. Suggestions are capped by the daily study budget minus what is already planned today.

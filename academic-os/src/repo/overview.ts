@@ -2,7 +2,7 @@ import type { Db } from '../db';
 import { courseBalance, requiredDailyPace, suggestToday, type BalanceSession, type CourseBalance, type PlanTask, type Suggestion } from '../domain/planning';
 import { addDays, localDate, zonedToUtc } from '../domain/time';
 import type { SyncRun } from '../domain/types';
-import { dueBucket, type DueBucket } from '../domain/workload';
+import { countsAsWork, dueBucket, type DueBucket } from '../domain/workload';
 import { listMissedSessions, listSessions, type AgendaSession } from './sessions';
 import { listTasksWithProgress, type TaskWithProgress } from './tasks';
 
@@ -12,7 +12,7 @@ export interface Overview {
   timezone: string;
   buckets: Record<DueBucket, TaskWithProgress[]>;
   workload: {
-    open_tasks: number;
+    open_tasks: number;                 // see countsAsWork: idle late boxes and removed items are left out
     remaining_minutes: number;          // across open tasks with an estimate
     unestimated_tasks: number;          // open tasks without an estimate (not in the totals)
     scheduled_next_7d_minutes: number;  // planned sessions in the next 7 days
@@ -41,13 +41,15 @@ export async function getOverview(db: Db, userId: string, now: string, tz: strin
   const buckets: Overview['buckets'] = { overdue: [], today: [], week: [], later: [], none: [] };
   const in7d = new Date(Date.parse(now) + 7 * 86_400_000).toISOString();
   const w: Overview['workload'] = {
-    open_tasks: tasks.length, remaining_minutes: 0, unestimated_tasks: 0, scheduled_next_7d_minutes: 0,
+    open_tasks: 0, remaining_minutes: 0, unestimated_tasks: 0, scheduled_next_7d_minutes: 0,
     due_next_7d_unscheduled_minutes: 0, required_daily_minutes: 0, planned_today_minutes: 0, at_risk: [],
   };
   const plan: (PlanTask & { open: boolean })[] = [];
   for (const t of tasks) {
     const dueLocal = t.due_at ? localDate(t.due_at, tz) : null;
     buckets[dueBucket(t.due_at, now, dueLocal, today, weekEnd)].push(t);
+    if (!countsAsWork(t, t.progress, t.sync?.remote_status === 'missing')) continue;
+    w.open_tasks += 1;
     if (t.progress.remaining === null) w.unestimated_tasks += 1;
     else w.remaining_minutes += t.progress.remaining;
     if (t.due_at && t.due_at <= in7d && t.progress.unscheduled) {

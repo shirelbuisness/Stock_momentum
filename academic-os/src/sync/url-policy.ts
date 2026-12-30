@@ -66,7 +66,10 @@ export type FeedErrorCode =
   | 'feed_redirect'        // the feed answered with a redirect; redirects are not followed
   | 'feed_http_status'     // non-200 answer
   | 'feed_too_large'       // body or event count over the limit
+  | 'feed_link_rejected'   // the source refuses the link: its token expired or was reset
   | 'feed_not_calendar'    // body is not an iCalendar document
+  | 'feed_incomplete'      // the calendar was cut off before its end
+  | 'feed_emptied'         // every upcoming item vanished at once; treated as a fault, not as deletions
   | 'feed_host_not_allowed'
   | 'import_failed';       // anything else; details are not stored
 

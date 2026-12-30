@@ -1,6 +1,7 @@
 import type { Db } from '../db';
 import { ValidationError } from '../domain/validate';
 import { createCourse, deleteCourse, listCourses, parseCourseInput, updateCourse } from '../repo/courses';
+import { createExam, parseExam } from '../repo/exams';
 import { exportCalendar, exportWorkspace } from '../repo/export';
 import {
   addEvidence, createTopics, deleteEvidence, deleteTopic, getLearning, parseEvidence, parseNewTopics, parseTopicPatch, updateTopic,
@@ -117,6 +118,8 @@ route('PATCH', '/api/recurrences/:id', async (c, r, p) => {
   return updateRule(c.db, uid(c), p.id!, parseRuleInput(b, true), requireVersion(b), c.now());
 });
 route('DELETE', '/api/recurrences/:id', async (c, _r, p) => { await deleteRule(c.db, uid(c), p.id!, c.now()); return { ok: true }; });
+
+route('POST', '/api/exams', async (c, r) => createExam(c.db, uid(c), parseExam(await body(r)), tz(c), c.now()));
 
 route('GET', '/api/topics', (c) => getLearning(c.db, uid(c), c.now(), tz(c)));
 route('POST', '/api/topics', async (c, r) => createTopics(c.db, uid(c), parseNewTopics(await body(r)), c.now()));

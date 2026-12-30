@@ -45,7 +45,7 @@ export function eventToItem(e: IcsEvent): ExternalItem | null {
   const id = e.uid.split('@')[0]?.trim();
   if (!id || !e.summary) return null;
   // A quiz has separate "opens" and "closes" events. Opening is not a deadline.
-  if (/ opens$/.test(e.summary)) return null;
+  if (e.cancelled || / opens$/.test(e.summary)) return null;
   const shortname = e.categories[0] ?? null;
   const numbered = shortname ? /^(\d{6,})\s*-\s*(.+)$/.exec(shortname) : null;
   return {
@@ -53,11 +53,29 @@ export function eventToItem(e: IcsEvent): ExternalItem | null {
     title: cleanTitle(e.summary),
     type: guessType(e.summary),
     // Moodle puts the deadline in DTSTART (duration 0 for due dates).
-    dueAt: e.start,
+    dueAt: e.start ?? undefined,
     url: e.url && /^https:\/\//.test(e.url) ? e.url : null,
     description: e.description ? e.description.slice(0, 5000) : null,
-    course: shortname ? { externalId: shortname, name: numbered?.[2] ?? shortname, code: numbered?.[1] ?? null } : null,
+    // A course number survives a renamed course, so it is the identity when there is one.
+    course: shortname ? { externalId: numbered?.[1] ?? shortname, name: numbered?.[2] ?? shortname, code: numbered?.[1] ?? null } : null,
   };
+}
+
+/** One event per id: the most recently modified copy, or the first when that does not decide it. */
+export function latestPerUid(events: IcsEvent[]): IcsEvent[] {
+  const by = new Map<string, IcsEvent>();
+  for (const e of events) {
+    const id = e.uid.split('@')[0]!.trim();
+    const kept = by.get(id);
+    if (!kept || (e.lastModified ?? '') > (kept.lastModified ?? '')) by.set(id, e);
+  }
+  return [...by.values()];
+}
+
+/** Moodle's "this week" style exports leave out later items, so absence from them proves nothing. */
+export function coversUpcoming(url: string): boolean {
+  const range = new URL(url).searchParams.get('preset_time');
+  return range === null || range === 'recentupcoming' || range === 'custom';
 }
 
 /** Only items due in this window are expected in every "recent and upcoming" export. */
@@ -166,7 +184,7 @@ export class MoodleIcalAdapter implements SourceAdapter {
     }
     if (res.status !== 200) {
       await res.body?.cancel().catch(() => undefined);
-      throw new FeedError('feed_http_status');
+      throw new FeedError(res.status === 401 || res.status === 403 ? 'feed_link_rejected' : 'feed_http_status');
     }
     const declared = Number(res.headers.get('content-length'));
     if (Number.isFinite(declared) && declared > this.opts.maxBytes) {
@@ -174,12 +192,17 @@ export class MoodleIcalAdapter implements SourceAdapter {
       throw new FeedError('feed_too_large');
     }
     const text = await readCapped(res, this.opts.maxBytes);
-    if (!text.includes('BEGIN:VCALENDAR')) throw new FeedError('feed_not_calendar');
+    if (!/^\uFEFF?\s*BEGIN:VCALENDAR/i.test(text)) {
+      // Moodle answers a bad token with status 200 and this one line of text.
+      throw new FeedError(/^\s*invalid authentication/i.test(text) ? 'feed_link_rejected' : 'feed_not_calendar');
+    }
+    // A truncated download would make the items after the cut look deleted.
+    if (!/END:VCALENDAR\s*$/i.test(text)) throw new FeedError('feed_incomplete');
     const events = parseIcs(text, this.tz);
     if (events.length > this.opts.maxEvents) throw new FeedError('feed_too_large');
-    const items = events.map(eventToItem).filter((x): x is ExternalItem => x !== null);
+    const items = latestPerUid(events).map(eventToItem).filter((x): x is ExternalItem => x !== null);
     const from = new Date(now.getTime() + 86_400_000).toISOString();
     const to = new Date(now.getTime() + MISSING_WINDOW_DAYS * 86_400_000).toISOString();
-    return { source: this.source, items, window: { from, to } };
+    return { source: this.source, items, window: coversUpcoming(target) ? { from, to } : null };
   }
 }

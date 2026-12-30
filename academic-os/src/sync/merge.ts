@@ -1,7 +1,7 @@
 import { newId, type Db, type DbStatement } from '../db';
 import type { Task } from '../domain/types';
 import { buildTask, insertTaskStatement } from '../repo/tasks';
-import { safeErrorCode } from './url-policy';
+import { FeedError, safeErrorCode } from './url-policy';
 import { REMOTE_TASK_FIELDS, type ExternalCourse, type RemoteTaskValues, type SourceAdapter, type SourceSnapshot } from './types';
 
 /**
@@ -17,8 +17,12 @@ import { REMOTE_TASK_FIELDS, type ExternalCourse, type RemoteTaskValues, type So
  *
  * User-owned fields (status, priority, estimate, notes, sessions, files) are never written.
  * A task the user deleted stays deleted: its link remains as a tombstone.
- * Items absent from a snapshot are flagged 'missing', never deleted.
+ * Items absent from a snapshot are flagged 'missing', never deleted. If every upcoming item
+ * vanishes at once, the snapshot is refused instead.
  */
+/** An empty snapshot that would flag at least this many items is refused as a fault. */
+const EMPTIED_MIN = 3;
+
 export interface SyncResult {
   seen: number;
   created: number;
@@ -113,11 +117,19 @@ function cleanUrl(u: string | null): string | null {
 
 export async function applySnapshot(db: Db, userId: string, snap: SourceSnapshot, now: string): Promise<SyncResult> {
   const result: SyncResult = { seen: 0, created: 0, updated: 0, missing: 0, conflicts: 0 };
+  const links = await loadLinks(db, userId, snap.source, 'task');
+  const dueInWindow = (l: LinkRow) => {
+    const due = (JSON.parse(l.remote_json) as RemoteTaskValues).due_at;
+    return !!snap.window && !!due && due >= snap.window.from && due <= snap.window.to;
+  };
+  if (!snap.items.length && [...links.values()].filter((l) => l.remote_status === 'present' && dueInWindow(l)).length >= EMPTIED_MIN) {
+    throw new FeedError('feed_emptied');
+  }
+
   const uniqueCourses = new Map<string, ExternalCourse>();
   for (const it of snap.items) if (it.course) uniqueCourses.set(it.course.externalId, it.course);
   const courseIds = await syncCourses(db, userId, snap.source, [...uniqueCourses.values()], now);
 
-  const links = await loadLinks(db, userId, snap.source, 'task');
   const linkedTasks = new Map((await db.prepare(
     `SELECT t.* FROM tasks t JOIN external_links l ON l.entity_id = t.id
      WHERE l.user_id = ? AND t.user_id = ? AND l.source = ? AND l.entity_type = 'task'`,
@@ -130,20 +142,23 @@ export async function applySnapshot(db: Db, userId: string, snap: SourceSnapshot
     if (seenKeys.has(key)) continue; // duplicate inside one snapshot
     seenKeys.add(key);
     result.seen += 1;
+    const link = links.get(key);
+    const base = link ? JSON.parse(link.remote_json) as RemoteTaskValues : null;
     const remote: RemoteTaskValues = {
-      title: it.title.slice(0, 300) || '(untitled)', type: it.type, due_at: it.dueAt, url: cleanUrl(it.url),
+      title: it.title.slice(0, 300) || '(untitled)', type: it.type, 
+      // An unreadable date never erases a deadline that was read before.
+      due_at: it.dueAt === undefined ? base?.due_at ?? null : it.dueAt,
+      url: cleanUrl(it.url),
       description: it.description ? it.description.slice(0, 10_000) : null,
       course_id: it.course ? courseIds.get(it.course.externalId) ?? null : null,
     };
-    const link = links.get(key);
-    if (!link) {
+    if (!link || !base) {
       const t = buildTask({ ...remote, title: remote.title!, type: it.type, source: 'moodle' }, now);
       stmts.push(insertTaskStatement(db, userId, t), linkInsert(db, userId, snap.source, key, 'task', t.id, remote, now));
       result.created += 1;
       continue;
     }
     const task = linkedTasks.get(link.entity_id); // undefined = deleted by the user (tombstone)
-    const base = JSON.parse(link.remote_json) as RemoteTaskValues;
     const set: Record<string, string | null> = {};
     const conflicts: { field: string; local: unknown; remote: unknown }[] = [];
     if (task) {
@@ -155,24 +170,28 @@ export async function applySnapshot(db: Db, userId: string, snap: SourceSnapshot
           conflicts.push({ field: f, local, remote: remote[f] });
         }
       }
-      if (Object.keys(set).length) {
-        const cols = Object.keys(set);
-        // Bumps the version: an editor that still holds the old version gets a conflict
-        // instead of silently overwriting the imported change.
-        stmts.push(db.prepare(`UPDATE tasks SET ${cols.map((c) => `${c} = ?`).join(', ')}, updated_at = ?, version = version + 1 WHERE id = ? AND user_id = ?`)
-          .bind(...cols.map((c) => set[c]), now, task.id, userId));
-        result.updated += 1;
-      }
       result.conflicts += conflicts.length ? 1 : 0;
     }
+    const cols = Object.keys(set);
     const remoteJson = JSON.stringify(remote);
     const conflictsJson = conflicts.length ? JSON.stringify(conflicts) : null;
     // Write the link only when something changed; last_seen_at is updated in bulk below.
     if (remoteJson !== link.remote_json || conflictsJson !== link.conflicts_json || link.remote_status !== 'present') {
+      // When a task update follows, both statements require the version that was read. If the
+      // user saved the task during this run, neither applies, and the next run merges again.
+      const guard = task && cols.length ? { sql: ' AND EXISTS (SELECT 1 FROM tasks WHERE id = ? AND version = ?)', args: [task.id, task.version] } : { sql: '', args: [] };
       stmts.push(db.prepare(
         `UPDATE external_links SET remote_json = ?, remote_status = 'present', missing_since = NULL,
-           conflicts_json = ? WHERE user_id = ? AND source = ? AND external_id = ?`,
-      ).bind(remoteJson, conflictsJson, userId, snap.source, key));
+           conflicts_json = ? WHERE user_id = ? AND source = ? AND external_id = ?${guard.sql}`,
+      ).bind(remoteJson, conflictsJson, userId, snap.source, key, ...guard.args));
+    }
+    if (task && cols.length) {
+      // Bumps the version: an editor that still holds the old version gets a conflict
+      // instead of silently overwriting the imported change.
+      stmts.push(db.prepare(`UPDATE tasks SET ${cols.map((c) => `${c} = ?`).join(', ')}, updated_at = ?, version = version + 1
+          WHERE id = ? AND user_id = ? AND version = ?`)
+        .bind(...cols.map((c) => set[c]), now, task.id, userId, task.version));
+      result.updated += 1;
     }
   }
   stmts.push(touchSeen(db, userId, snap.source, [...seenKeys], now));
@@ -180,8 +199,7 @@ export async function applySnapshot(db: Db, userId: string, snap: SourceSnapshot
   if (snap.window) {
     for (const [key, link] of links) {
       if (seenKeys.has(key) || link.remote_status === 'missing') continue;
-      const due = (JSON.parse(link.remote_json) as RemoteTaskValues).due_at;
-      if (due && due >= snap.window.from && due <= snap.window.to) {
+      if (dueInWindow(link)) {
         stmts.push(db.prepare(
           `UPDATE external_links SET remote_status = 'missing', missing_since = ? WHERE user_id = ? AND source = ? AND external_id = ?`,
         ).bind(now, userId, snap.source, key));
