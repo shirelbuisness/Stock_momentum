@@ -68,3 +68,7 @@ Goal: a machine that, after ALL costs, makes more money than it loses. Fail fast
 - The cloud environment blocks `data.alpaca.markets` and has no keys: the real run must happen on Shirel's machine, or after the host + key are added to the environment.
 - Follow-up 28.11 (`docs/followup-2026-11-28.md`): calendar = exchange_calendars + pandas_market_calendars exactly; DEV-A-size run 14.8 min / 5 GB RAM on 1 core (synthetic, `bench_b.py`); SPA size at n = 1,259 ≈ 5.8% at 5%, 12.5% at 10% (engine-shaped H0); beta needs real data.
 - The prereg must still pick: the Sharpe sizing, the breakeven-slippage threshold (1 or 2 ticks), the net-R bar (+0.05R or +0.08R), and the cost-filter multiple (3× or 5×).
+
+
+## Action log
+After each git push, deploy, deletion or external request, append one plain-words line to ACTIONS.md (date, action, target, result).

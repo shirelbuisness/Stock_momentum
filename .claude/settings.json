@@ -1,0 +1,46 @@
+{
+  "$schema": "https://json.schemastore.org/claude-code-settings.json",
+  "permissions": {
+    "allow": [
+      "Bash",
+      "Read",
+      "Glob",
+      "Grep",
+      "Edit",
+      "Write",
+      "MultiEdit",
+      "NotebookEdit",
+      "TodoWrite",
+      "Task",
+      "WebSearch",
+      "WebFetch"
+    ],
+    "deny": [
+      "Bash(git push --force *)",
+      "Bash(git push -f *)",
+      "Bash(git push * --force*)",
+      "Bash(git push * -f *)",
+      "Bash(git push * +*)",
+      "Bash(git push --all*)",
+      "Bash(git push --mirror*)",
+      "Bash(git push --delete *)",
+      "Bash(git push * main)",
+      "Bash(git push * main *)",
+      "Bash(git push * *:main)",
+      "Bash(git push * *:main *)",
+      "Bash(git push * HEAD:main*)",
+      "Bash(git push * *:refs/heads/main*)",
+      "Bash(git push * refs/heads/main*)",
+      "Bash(git push * master)",
+      "Bash(git push * *:master*)",
+      "Bash(sudo *)",
+      "Bash(rm -rf /*)",
+      "Bash(rm -rf ~*)",
+      "Bash(rm -rf .)",
+      "Bash(rm -rf ..*)",
+      "Bash(find * -delete*)",
+      "Read(./.env)",
+      "Read(./.env.*)"
+    ]
+  }
+}
